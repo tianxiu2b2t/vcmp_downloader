@@ -119,7 +119,7 @@ src/
 
 - [x] 调研旧 C++ 实现与协议文档
 - [x] 纯 Rust 重写决策写入 ENTRY.md
-- [x] Rust 初版实现：stream（BitStream/StringCompressor/传输层/FileListTransfer）+ protocols（四版本）+ CLI/Session/下载校验/JSONL/manifest/0470 压缩
+- [x] Rust 初版实现：stream（BitStream/StringCompressor/传输层/FileListTransfer 含 reference push、keepalive、socket 缓冲）+ protocols（四版本）+ CLI/Session/下载校验/JSONL/manifest/0470 压缩
 - [ ] 四个版本联调（当前按决策先实现，暂不跑集成测试）
 - [ ] 测试与 bug 修复
 - 提交记录：baseline 90667d6 → ENTRY 425ee8a → 初始协议 adf41f9 → 目录重构 b80a326 → 本次实现

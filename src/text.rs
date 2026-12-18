@@ -6,19 +6,19 @@ pub fn is_valid_utf8(raw: &[u8]) -> bool {
 
 fn escape_bytes(raw: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::new();
+    let mut out: Vec<u8> = Vec::new();
     for &c in raw {
         if c >= 0x20 && c < 0x7f && c != b'\\' {
-            out.push(c as char);
+            out.push(c);
         } else if c == b'\\' {
-            out.push_str("\\\\");
+            out.extend_from_slice(b"\\\\");
         } else {
-            out.push_str("\\x");
-            out.push(DIGITS[(c >> 4) as usize] as char);
-            out.push(DIGITS[(c & 15) as usize] as char);
+            out.extend_from_slice(b"\\x");
+            out.push(DIGITS[(c >> 4) as usize]);
+            out.push(DIGITS[(c & 15) as usize]);
         }
     }
-    out
+    String::from_utf8(out).unwrap_or_default()
 }
 
 // Converts raw VC:MP text (UTF-8 first, then GBK/CP936) to UTF-8.
@@ -36,39 +36,39 @@ pub fn to_utf8_lossy(raw: &[u8]) -> String {
 
 pub fn escape_for_log(utf8: &str) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::new();
+    let mut out: Vec<u8> = Vec::with_capacity(utf8.len() + 8);
     for &c in utf8.as_bytes() {
         match c {
-            b'\n' => out.push_str("\\n"),
-            b'\r' => out.push_str("\\r"),
-            b'\t' => out.push_str("\\t"),
+            b'\n' => out.extend_from_slice(b"\\n"),
+            b'\r' => out.extend_from_slice(b"\\r"),
+            b'\t' => out.extend_from_slice(b"\\t"),
             _ if c < 0x20 || c == 0x7f => {
-                out.push_str("\\x");
-                out.push(DIGITS[(c >> 4) as usize] as char);
-                out.push(DIGITS[(c & 15) as usize] as char);
+                out.extend_from_slice(b"\\x");
+                out.push(DIGITS[(c >> 4) as usize]);
+                out.push(DIGITS[(c & 15) as usize]);
             }
-            _ => out.push(c as char),
+            _ => out.push(c),
         }
     }
-    out
+    String::from_utf8(out).unwrap_or_default()
 }
 
 pub fn json_escape(utf8: &str) -> String {
-    let mut out = String::new();
+    let mut out: Vec<u8> = Vec::with_capacity(utf8.len() + 8);
     for &c in utf8.as_bytes() {
         match c {
-            b'"' => out.push_str("\\\""),
-            b'\\' => out.push_str("\\\\"),
-            b'\n' => out.push_str("\\n"),
-            b'\r' => out.push_str("\\r"),
-            b'\t' => out.push_str("\\t"),
+            b'"' => out.extend_from_slice(b"\\\""),
+            b'\\' => out.extend_from_slice(b"\\\\"),
+            b'\n' => out.extend_from_slice(b"\\n"),
+            b'\r' => out.extend_from_slice(b"\\r"),
+            b'\t' => out.extend_from_slice(b"\\t"),
             _ if c < 0x20 || c == 0x7f => {
-                out.push_str(&format!("\\u{:04x}", c as u32));
+                out.extend_from_slice(format!("\\u{:04x}", c as u32).as_bytes());
             }
-            _ => out.push(c as char),
+            _ => out.push(c),
         }
     }
-    out
+    String::from_utf8(out).unwrap_or_default()
 }
 
 pub fn json_string(raw: &[u8]) -> String {

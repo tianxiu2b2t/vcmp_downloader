@@ -945,12 +945,17 @@ impl<'a> Session<'a> {
             }
             self.maybe_batch_done();
         } else if id == ids.file_list_reference_push {
-            if self.opt.verbose {
-                let line = format!(
-                    "[debug] file-list reference push ignored (len={})",
-                    msg.len()
-                );
-                self.out.line(&line);
+            if let Some((set_id, completed)) = self.receiver.handle_reference_push(&msg) {
+                let ack = vec![
+                    ids.file_list_reference_push_ack,
+                    (set_id >> 8) as u8,
+                    (set_id & 0xFF) as u8,
+                ];
+                let _ = self.transport.send_message(ack, Reliability::Reliable, 0);
+                if let Some(file) = completed {
+                    self.on_file(file);
+                }
+                self.maybe_batch_done();
             }
         } else if id == ids.file_list_reference_push_ack {
             // Not used by the receiving side.

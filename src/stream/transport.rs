@@ -99,6 +99,33 @@ fn push_u24_le(out: &mut Vec<u8>, value: u32) {
     out.push(((value >> 16) & 0xFF) as u8);
 }
 
+#[cfg(unix)]
+fn tune_socket(socket: &UdpSocket) {
+    use std::os::fd::AsRawFd;
+    let fd = socket.as_raw_fd();
+    let rcv: libc::c_int = 1024 * 256;
+    let snd: libc::c_int = 1024 * 16;
+    unsafe {
+        let _ = libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_RCVBUF,
+            &rcv as *const _ as *const libc::c_void,
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        );
+        let _ = libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_SNDBUF,
+            &snd as *const _ as *const libc::c_void,
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        );
+    }
+}
+
+#[cfg(not(unix))]
+fn tune_socket(_socket: &UdpSocket) {}
+
 impl Transport {
     pub fn connect(
         version: Version,
@@ -113,6 +140,7 @@ impl Transport {
             .ok_or_else(|| format!("no IPv4 address for {}", host))?;
         let socket = UdpSocket::bind("0.0.0.0:0").map_err(|e| format!("bind failed: {}", e))?;
         socket.set_nonblocking(true).map_err(|e| format!("nonblocking failed: {}", e))?;
+        tune_socket(&socket);
         let now = Instant::now();
         let guid = make_guid();
         let mut password = password.to_vec();

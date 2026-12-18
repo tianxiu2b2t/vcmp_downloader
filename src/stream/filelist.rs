@@ -1,6 +1,7 @@
 // Receive side of SLikeNet's FileListTransfer plugin.
 use crate::stream::bitstream::BitReader;
 use crate::stream::string_codec::decode_string;
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug)]
 pub struct ReceivedFile {
@@ -14,6 +15,7 @@ pub struct FileListReceiver {
     expected_count: u32,
     received_files: u32,
     got_header: bool,
+    pushed: BTreeMap<u32, Vec<u8>>,
     pub done: bool,
 }
 
@@ -25,6 +27,7 @@ impl FileListReceiver {
             expected_count: 0,
             received_files: 0,
             got_header: false,
+            pushed: BTreeMap::new(),
             done: false,
         }
     }
@@ -34,6 +37,7 @@ impl FileListReceiver {
         self.got_header = false;
         self.expected_count = 0;
         self.received_files = 0;
+        self.pushed.clear();
         self.done = false;
     }
 
@@ -80,6 +84,13 @@ impl FileListReceiver {
         self.done
     }
 
+    fn mark_file_done(&mut self) {
+        self.received_files = self.received_files.saturating_add(1);
+        if self.expected_count > 0 && self.received_files >= self.expected_count {
+            self.done = true;
+        }
+    }
+
     pub fn handle_file(&mut self, data: &[u8]) -> Option<ReceivedFile> {
         let mut br = BitReader::new(data);
         br.read_u8()?;
@@ -97,11 +108,53 @@ impl FileListReceiver {
             return None;
         }
         let data_bytes = br.read_bytes(file_len)?;
-        self.received_files = self.received_files.saturating_add(1);
-        if self.expected_count > 0 && self.received_files >= self.expected_count {
-            self.done = true;
-        }
+        self.mark_file_done();
         Some(ReceivedFile { name, data: data_bytes })
+    }
+
+    // Incremental reference push used by FileListTransfer when the server
+    // streams a large file in chunks. Returns (setID to ACK, completed file).
+    pub fn handle_reference_push(&mut self, data: &[u8]) -> Option<(u16, Option<ReceivedFile>)> {
+        let mut br = BitReader::new(data);
+        br.read_u8()?;
+        // FileListNodeContext
+        br.read_u8()?;
+        br.read_u32()?;
+        br.read_u32()?;
+        br.read_u32()?;
+        let set_id = br.read_u16()?;
+        let name = decode_string(&mut br, 512)?;
+        let file_index = br.read_compressed_u32()?;
+        let total_len = br.read_compressed_u32()? as usize;
+        let offset = br.read_compressed_u32()? as usize;
+        let chunk_len = br.read_compressed_u32()? as usize;
+        let last_chunk = br.read_bit()?;
+        if total_len > 512 * 1024 * 1024 {
+            return Some((set_id, None));
+        }
+        br.align_read();
+        let chunk = match br.read_bytes(chunk_len) {
+            Some(c) => c,
+            None => return Some((set_id, None)),
+        };
+        if offset.saturating_add(chunk_len) > total_len {
+            return Some((set_id, None));
+        }
+        let entry = self
+            .pushed
+            .entry(file_index)
+            .or_insert_with(|| vec![0u8; total_len]);
+        if entry.len() != total_len {
+            entry.resize(total_len, 0);
+        }
+        entry[offset..offset + chunk_len].copy_from_slice(&chunk);
+        if last_chunk {
+            let file_data = self.pushed.remove(&file_index).unwrap_or_default();
+            self.mark_file_done();
+            Some((set_id, Some(ReceivedFile { name, data: file_data })))
+        } else {
+            Some((set_id, None))
+        }
     }
 
     pub fn is_active(&self) -> bool {
