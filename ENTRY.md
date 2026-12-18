@@ -94,6 +94,7 @@
 ```
 src/
 ├── main.rs              CLI、Session 主循环、事件输出
+├── progress.rs          进度接口 IProgress（Session 已实现）
 ├── protocols/           下载协议按版本拆分（协议 = 版本对应的消息 ID / join / 请求格式）
 │   ├── mod.rs           公共类型与通用编解码，Version 分发
 │   ├── 0_4_7_1.rs       VC:MP 0.4.7.1

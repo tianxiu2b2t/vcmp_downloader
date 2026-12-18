@@ -1,3 +1,4 @@
+use downloader::progress::IProgress;
 use downloader::protocols::{
     parse_chat, parse_player_text, parse_stream, JoinInfo, StoreFile, Version,
 };
@@ -606,8 +607,8 @@ impl<'a> Session<'a> {
         }
         self.files_done += 1;
         self.batch_received += 1;
-        self.progress_files_done += 1;
-        self.progress_bytes_done = self.progress_bytes_done.saturating_add(len as u64);
+        self.increase_current_file_count();
+        self.increase_current_bytes(len);
         self.active_files.remove(&rel);
         self.emit_file_progress_json(&rel, len as u64, len as u64);
         let line = format!(
@@ -637,8 +638,8 @@ impl<'a> Session<'a> {
         self.files_done = 0;
         self.files_skipped = 0;
         self.files_failed = 0;
-        self.progress_files_done = 0;
-        self.progress_bytes_done = 0;
+        self.set_current_file_count(0);
+        self.set_current_bytes(0);
         self.active_files.clear();
         self.progress_keys.clear();
         self.last_overall_bytes_done = 0;
@@ -682,10 +683,9 @@ impl<'a> Session<'a> {
                 self.pending.push(copy);
             } else {
                 self.files_skipped += 1;
-                self.progress_files_done += 1;
+                self.increase_current_file_count();
                 if let Ok(md) = fs::metadata(&local) {
-                    self.progress_bytes_done =
-                        self.progress_bytes_done.saturating_add(md.len());
+                    self.increase_current_bytes(md.len() as usize);
                 }
                 let line = format!(
                     "[skip] {} (sha1 matches)",
@@ -700,14 +700,13 @@ impl<'a> Session<'a> {
                 self.out.json(&json);
             }
         }
-        self.files_total = self.selected.len();
-        self.selected_bytes_total = if !self.selected.is_empty()
-            && self.selected.iter().all(|f| f.has_size)
-        {
-            Some(self.selected.iter().map(|f| f.size as u64).sum())
+        self.set_max_file_counts(self.selected.len());
+        if !self.selected.is_empty() && self.selected.iter().all(|f| f.has_size) {
+            let total: u64 = self.selected.iter().map(|f| f.size as u64).sum();
+            self.set_max_bytes(total as usize);
         } else {
-            None
-        };
+            self.selected_bytes_total = None;
+        }
         if self.pending.is_empty() {
             let line = format!(
                 "[download] nothing to download ({} file(s) already up to date)",
@@ -770,8 +769,8 @@ impl<'a> Session<'a> {
                 json_string(&src.name)
             );
             self.out.json(&json);
-            self.progress_files_done += 1;
-            self.progress_bytes_done = self.progress_bytes_done.saturating_add(part_size);
+            self.increase_current_file_count();
+            self.increase_current_bytes(part_size as usize);
             self.active_files.remove(&f.name);
             self.emit_file_progress_json(&f.name, part_size, part_size);
             return true;
@@ -816,8 +815,8 @@ impl<'a> Session<'a> {
         }
         self.files_done = verified;
         self.files_failed = failed;
-        self.progress_files_done = verified;
-        self.progress_bytes_done = verified_bytes;
+        self.set_current_file_count(verified);
+        self.set_current_bytes(verified_bytes as usize);
         self.active_files.clear();
         let line = format!(
             "[download] done: {}/{} verified, {} skipped at start, {} filled from duplicate sha1, {} failed",
@@ -1314,6 +1313,40 @@ impl<'a> Session<'a> {
             std::thread::sleep(Duration::from_millis(5));
         }
         result
+    }
+}
+
+impl<'a> IProgress for Session<'a> {
+    fn set_max_file_counts(&mut self, count: usize) {
+        self.files_total = count;
+    }
+
+    fn set_current_file_count(&mut self, count: usize) {
+        self.progress_files_done = count;
+    }
+
+    fn increase_current_file_count(&mut self) {
+        self.progress_files_done = self.progress_files_done.saturating_add(1);
+    }
+
+    fn decrease_current_file_count(&mut self) {
+        self.progress_files_done = self.progress_files_done.saturating_sub(1);
+    }
+
+    fn set_max_bytes(&mut self, size: usize) {
+        self.selected_bytes_total = Some(size as u64);
+    }
+
+    fn set_current_bytes(&mut self, size: usize) {
+        self.progress_bytes_done = size as u64;
+    }
+
+    fn increase_current_bytes(&mut self, size: usize) {
+        self.progress_bytes_done = self.progress_bytes_done.saturating_add(size as u64);
+    }
+
+    fn decrease_current_bytes(&mut self, size: usize) {
+        self.progress_bytes_done = self.progress_bytes_done.saturating_sub(size as u64);
     }
 }
 
