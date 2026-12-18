@@ -77,6 +77,9 @@ pub struct Transport {
     resend: Vec<ResendItem>,
     ack_pending: BTreeSet<u32>,
     last_source_time: u32,
+    last_rx: Instant,
+    last_reliable_send: Instant,
+    dead_reported: bool,
     outbox: Vec<Vec<u8>>,
     pub connected: bool,
     pub last_error: Option<String>,
@@ -138,6 +141,9 @@ impl Transport {
             resend: Vec::new(),
             ack_pending: BTreeSet::new(),
             last_source_time: 0,
+            last_rx: now,
+            last_reliable_send: now,
+            dead_reported: false,
             outbox: Vec::new(),
             connected: false,
             last_error: None,
@@ -203,6 +209,9 @@ impl Transport {
     }
 
     fn handle_reply1(&mut self, data: &[u8]) {
+        if self.state != State::Handshake {
+            return;
+        }
         if data.len() < 28 || data[0] != 0x06 {
             return;
         }
@@ -232,9 +241,7 @@ impl Transport {
             return;
         }
         let mtu = u16::from_be_bytes([data[32], data[33]]);
-        if mtu >= 576 {
-            self.mtu = mtu.min(MAX_MTU);
-        }
+        self.mtu = if mtu > 576 { mtu.min(MAX_MTU) } else { 576 };
         let do_security = (data[34] & 0x80) != 0;
         if do_security {
             self.handshake_error = Some("server requires RakNet security".to_string());
@@ -258,7 +265,7 @@ impl Transport {
         if data.len() < 5 {
             return None;
         }
-        let has_band = (data[0] & 0x10) != 0;
+        let has_band = (data[0] & 0x20) != 0;
         let mut off = 5usize;
         if has_band {
             off += 4;
@@ -544,6 +551,7 @@ impl Transport {
         if payload.is_empty() {
             return;
         }
+        self.last_reliable_send = Instant::now();
         let rel = reliability as u8;
         let ordered = reliability == Reliability::ReliableOrdered;
         let ordering_index = if ordered {
@@ -680,6 +688,7 @@ impl Transport {
                     if src.ip() != self.server.ip() {
                         continue;
                     }
+                    self.last_rx = Instant::now();
                     let raw = &buf[..len];
                     if let Some(data) = self.maybe_decompress(raw) {
                         self.handle_incoming(&data);
@@ -691,6 +700,24 @@ impl Transport {
         }
         self.flush_acks();
         self.handshake_tick();
+        if self.state == State::Connected {
+            if !self.dead_reported
+                && !self.resend.is_empty()
+                && self.last_rx.elapsed() >= Duration::from_secs(30)
+            {
+                self.dead_reported = true;
+                let lost = self.version.ids().connection_lost;
+                self.outbox.push(vec![lost]);
+            }
+            if self.resend.is_empty()
+                && self.last_reliable_send.elapsed() >= Duration::from_secs(15)
+            {
+                let mut ping = Vec::with_capacity(9);
+                ping.push(0u8);
+                ping.extend_from_slice(&(self.elapsed_ms() as u64).to_be_bytes());
+                self.send_message_internal(ping, Reliability::Reliable, 0);
+            }
+        }
         std::mem::take(&mut self.outbox)
     }
 
@@ -713,6 +740,8 @@ impl Transport {
             match id {
                 0x06 => self.handle_reply1(data),
                 0x08 => self.handle_reply2(data),
+                // Offline connection-attempt failure packets.
+                0x11 | 0x12 | 0x14 | 0x1A | 0x1B => self.deliver(data.to_vec()),
                 _ => {}
             }
             return;
@@ -735,14 +764,14 @@ fn parse_internal_packet(data: &[u8], off: &mut usize) -> Option<InternalPacket>
     *off += 1;
     let reliability = (flag >> 5) & 7;
     let has_split = (flag & 0x10) != 0;
-    if flag == 0 {
-        return None;
-    }
     if *off + 2 > data.len() {
         return None;
     }
     let bit_len = u16::from_be_bytes([data[*off], data[*off + 1]]) as usize;
     *off += 2;
+    if flag == 0 && bit_len == 0 {
+        return None;
+    }
     let mut reliable_number = 0u32;
     if reliability == 2 || reliability == 3 || reliability == 4 {
         reliable_number = read_u24_le(data, *off)?;

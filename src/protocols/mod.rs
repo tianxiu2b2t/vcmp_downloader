@@ -82,6 +82,18 @@ impl Version {
             Version::Rel006 => rel006::ids(),
         }
     }
+
+    pub fn build_join(&self, name: &[u8]) -> Result<Vec<u8>, String> {
+        crate::protocols::build_join(*self, name)
+    }
+
+    pub fn parse_join(&self, data: &[u8]) -> Result<JoinInfo, String> {
+        crate::protocols::parse_join(*self, data)
+    }
+
+    pub fn build_store_request(&self, files: &[StoreFile]) -> Vec<u8> {
+        crate::protocols::build_store_request(*self, files)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
