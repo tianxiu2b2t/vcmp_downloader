@@ -76,7 +76,6 @@ pub struct Transport {
     splits: BTreeMap<u16, SplitAssembly>,
     resend: Vec<ResendItem>,
     ack_pending: BTreeSet<u32>,
-    last_source_time: u32,
     last_rx: Instant,
     last_reliable_send: Instant,
     dead_reported: bool,
@@ -97,6 +96,20 @@ fn push_u24_le(out: &mut Vec<u8>, value: u32) {
     out.push((value & 0xFF) as u8);
     out.push(((value >> 8) & 0xFF) as u8);
     out.push(((value >> 16) & 0xFF) as u8);
+}
+
+fn serialize_socket_address(addr: SocketAddr) -> Vec<u8> {
+    let mut out = Vec::with_capacity(7);
+    out.push(4);
+    if let SocketAddr::V4(v4) = addr {
+        for b in v4.ip().octets() {
+            out.push(!b);
+        }
+        out.extend_from_slice(&v4.port().to_be_bytes());
+    } else {
+        out.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+    }
+    out
 }
 
 #[cfg(unix)]
@@ -168,7 +181,6 @@ impl Transport {
             splits: BTreeMap::new(),
             resend: Vec::new(),
             ack_pending: BTreeSet::new(),
-            last_source_time: 0,
             last_rx: now,
             last_reliable_send: now,
             dead_reported: false,
@@ -290,11 +302,11 @@ impl Transport {
     }
 
     fn parse_ack_ranges(data: &[u8]) -> Option<Vec<(u32, u32)>> {
-        if data.len() < 5 {
+        if data.len() < 3 {
             return None;
         }
         let has_band = (data[0] & 0x20) != 0;
-        let mut off = 5usize;
+        let mut off = 1usize;
         if has_band {
             off += 4;
         }
@@ -381,20 +393,18 @@ impl Transport {
     }
 
     fn handle_data(&mut self, data: &[u8]) {
-        if data.len() < 8 {
+        if data.len() < 4 {
             return;
         }
         if (data[0] & 0x80) == 0 || (data[0] & 0x60) != 0 {
             return;
         }
-        let source_time = u32::from_be_bytes([data[1], data[2], data[3], data[4]]);
-        let datagram = match read_u24_le(data, 5) {
+        let datagram = match read_u24_le(data, 1) {
             Some(v) => v,
             None => return,
         };
         self.ack_pending.insert(datagram);
-        self.last_source_time = source_time;
-        let mut off = 8usize;
+        let mut off = 4usize;
         while off < data.len() {
             match parse_internal_packet(data, &mut off) {
                 Some(p) => self.handle_internal_packet(p),
@@ -528,10 +538,39 @@ impl Transport {
 
     fn deliver(&mut self, data: Vec<u8>) {
         if !data.is_empty() && data[0] == self.version.ids().connection_accepted {
+            if !self.connected {
+                if let Some(payload) = self.build_new_incoming(&data) {
+                    self.send_message_internal(payload, Reliability::ReliableOrdered, 0);
+                }
+            }
             self.connected = true;
             self.state = State::Connected;
         }
         self.outbox.push(data);
+    }
+
+    // Client must echo ID_NEW_INCOMING_CONNECTION after the server accepts the
+    // connection; the server only switches the peer into CONNECTED afterwards.
+    fn build_new_incoming(&self, accepted: &[u8]) -> Option<Vec<u8>> {
+        if accepted.len() < 96 {
+            return None;
+        }
+        let mut p = Vec::with_capacity(94);
+        p.push(self.version.ids().new_incoming_connection);
+        p.extend_from_slice(&self.system_address_bytes());
+        let local = self
+            .socket
+            .local_addr()
+            .ok()
+            .map(serialize_socket_address)
+            .unwrap_or_else(|| vec![4, 0, 0, 0, 0, 0, 0]);
+        p.extend_from_slice(&local);
+        for _ in 1..10 {
+            p.extend_from_slice(&[0x04, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00]);
+        }
+        p.extend_from_slice(&accepted[88..96]);
+        p.extend_from_slice(&(self.elapsed_ms() as u64).to_be_bytes());
+        Some(p)
     }
 
     fn next_datagram_number(&mut self) -> u32 {
@@ -548,9 +587,8 @@ impl Transport {
 
     fn send_datagram(&mut self, internal: Vec<u8>, reliable: bool) {
         let datagram = self.next_datagram_number();
-        let mut data = Vec::with_capacity(8 + internal.len());
-        data.push(0x80);
-        data.extend_from_slice(&self.elapsed_ms().to_be_bytes());
+        let mut data = Vec::with_capacity(4 + internal.len());
+        data.push(0x84);
         push_u24_le(&mut data, datagram);
         data.extend_from_slice(&internal);
         self.send_raw(&data);
@@ -646,9 +684,8 @@ impl Transport {
             }
             let mut internal = self.resend[i].internal.clone();
             let datagram = self.next_datagram_number();
-            let mut data = Vec::with_capacity(8 + internal.len());
-            data.push(0x80);
-            data.extend_from_slice(&self.elapsed_ms().to_be_bytes());
+            let mut data = Vec::with_capacity(4 + internal.len());
+            data.push(0x84);
             push_u24_le(&mut data, datagram);
             data.extend_from_slice(&internal);
             self.send_raw(&data);
@@ -678,7 +715,6 @@ impl Transport {
         }
         let mut p = Vec::new();
         p.push(0xC0);
-        p.extend_from_slice(&self.last_source_time.to_be_bytes());
         p.extend_from_slice(&(ranges.len() as u16).to_be_bytes());
         for (min, max) in ranges {
             if min == max {

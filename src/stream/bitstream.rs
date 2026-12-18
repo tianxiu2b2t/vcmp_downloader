@@ -81,7 +81,8 @@ impl BitWriter {
 
     // BitStream::WriteCompressed(unsigned int) - a bit-level integer compression.
     pub fn write_compressed_u32(&mut self, value: u32) {
-        let bytes = value.to_le_bytes();
+        // Typed WriteCompressed first byte-swaps to network order.
+        let bytes = value.to_be_bytes();
         let mut current: isize = 3;
         while current > 0 {
             let idx = current as usize;
@@ -223,7 +224,7 @@ impl<'a> BitReader<'a> {
                 for j in 0..=idx {
                     bytes[j] = self.read_u8()?;
                 }
-                return Some(u32::from_le_bytes(bytes));
+                return Some(u32::from_be_bytes(bytes));
             }
         }
         let bit = self.read_bit()?;
@@ -233,7 +234,7 @@ impl<'a> BitReader<'a> {
         } else {
             bytes[0] = self.read_u8()?;
         }
-        Some(u32::from_le_bytes(bytes))
+        Some(u32::from_be_bytes(bytes))
     }
 
     pub fn read_bit_data(&mut self, bit_count: usize) -> Option<Vec<u8>> {

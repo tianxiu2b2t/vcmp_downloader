@@ -24,6 +24,7 @@ pub fn ids() -> MsgIds {
         no_free_incoming: 0x14,
         disconnection_notification: 0x15,
         connection_accepted: 0x10,
+        new_incoming_connection: 0x13,
         invalid_password: 0x18,
         ip_recently_connected: 0x1A,
         incompatible_protocol: 0x19,

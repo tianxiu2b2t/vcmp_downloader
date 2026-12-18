@@ -114,6 +114,7 @@ pub struct MsgIds {
     pub no_free_incoming: u8,
     pub disconnection_notification: u8,
     pub connection_accepted: u8,
+    pub new_incoming_connection: u8,
     pub invalid_password: u8,
     pub ip_recently_connected: u8,
     pub incompatible_protocol: u8,
