@@ -3,7 +3,7 @@
 此项目用于下载 `Grand Theft Auto Vice City Multi Player`（VC:MP）服务器上的 store 资源到本地。
 **本项目只做资源下载，不提供 listen/聊天监听/假客户端功能。**
 
-当前旧的 C++ 实现位于 `download_prepare/vcmpbot/`（C++17 + 内嵌 SLikeNet），作为协议参考与行为对照保留。
+当前旧的 C++ 实现位于本地 `download_prepare/vcmpbot/`（C++17 + 内嵌 SLikeNet），作为协议参考与行为对照保留；该目录已加入 `.gitignore`，不纳入仓库。
 **重写目标：整个下载器用纯 Rust 重写，方便部署（单二进制、无 C/C++ 构建依赖、可跨平台）。**
 
 ## 决策（2026-12-18）

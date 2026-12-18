@@ -161,7 +161,7 @@ CI 使用 stable Rust 运行 `cargo fmt --check`、`cargo clippy`、`cargo test`
 
 ## 校验
 
-使用参考脚本校验下载目录：
+使用参考脚本校验下载目录（脚本来自本地参考目录 `download_prepare/`，不随仓库分发）：
 
 ```bash
 python3 download_prepare/references/scripts/verify_manifest.py \
@@ -205,7 +205,7 @@ src/
 └── text.rs              UTF-8/GBK 文本处理
 ```
 
-`download_prepare/` 保留原 C++ 实现、协议笔记、抓包、测试服务器和样本 manifest，作为参考与测试素材。
+`download_prepare/` 是本地参考目录，已加入 `.gitignore`，不纳入仓库；里面保留原 C++ 实现、协议笔记、抓包、测试服务器和样本 manifest。
 
 ## 实现要点
 
@@ -228,7 +228,7 @@ src/
 
 - SLikeNet（RakNet 分支）：MIT/BSD，协议可以独立重写。
 - NPC-VCMP：GPLv3，仅作阅读参考，不链接、不复制其代码。
-- 原 C++ 实现与协议研究材料位于 `download_prepare/`。
+- 原 C++ 实现与协议研究材料位于本地 `download_prepare/`（已忽略，不随仓库分发）。
 
 ---
 

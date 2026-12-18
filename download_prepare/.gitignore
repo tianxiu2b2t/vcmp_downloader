@@ -1,8 +1,0 @@
-# build outputs / runtime files
-/build*/
-/vcmpbot/build*/
-*.part
-server.out
-server_log.txt
-chatlog.txt
-chatprobe.log

@@ -1,2 +1,0 @@
-server: 04rel006
-resources: vcmp download test set

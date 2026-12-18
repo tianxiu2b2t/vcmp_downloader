@@ -23,6 +23,5 @@
 *.swo
 .DS_Store
 
-# Reference C++ build output
-download_prepare/build*/
-download_prepare/vcmpbot/build*/
+# Local reference snapshot (C++ implementation, protocol notes, test servers)
+/download_prepare/
