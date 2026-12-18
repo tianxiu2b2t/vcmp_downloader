@@ -120,6 +120,11 @@ src/
 - [x] 调研旧 C++ 实现与协议文档
 - [x] 纯 Rust 重写决策写入 ENTRY.md
 - [x] Rust 初版实现：stream（BitStream/StringCompressor/传输层/FileListTransfer 含 reference push、keepalive、socket 缓冲）+ protocols（四版本）+ CLI/Session/下载校验/JSONL/manifest/0470 压缩
-- [ ] 四个版本联调（当前按决策先实现，暂不跑集成测试）
-- [ ] 测试与 bug 修复
-- 提交记录：baseline 90667d6 → ENTRY 425ee8a → 初始协议 adf41f9 → 目录重构 b80a326 → 本次实现
+- [x] 真实服务器实测（2026-12-18）：
+  - 04rel004 114.66.10.206:8100：217/217 文件，124,989,058 字节，SHA1 全部通过（213 个传输 + 4 个同 SHA1 补齐）
+  - 0.4.7.1 183.234.156.54:8189：111/111 文件，188,734,191 字节，size+SHA1 全部通过
+  - 两份 manifest 与旧样本 manifest 的文件集合完全一致；GBK 文件名需用 verify_manifest.py --gbk
+  - 实测中发现并修复：数据报头是无时间戳的 sliding-window 格式；收到 accepted 后必须回 ID_NEW_INCOMING_CONNECTION；ReadCompressed/WriteCompressed 整数实际按网络序处理
+- [ ] 本地四测试服（0.4.7.0 / 04rel006 等）联调
+- [ ] 丢包/边界 bug 修复
+- 提交记录：baseline 90667d6 → ENTRY 425ee8a → 初始协议 adf41f9 → 目录重构 b80a326 → 初版实现 dabf4b4 / 6d5cf30 → 传输修复 4df10e8
