@@ -9,6 +9,39 @@ pub struct ReceivedFile {
     pub data: Vec<u8>,
 }
 
+#[derive(Clone, Debug)]
+pub struct FileHeaderInfo {
+    pub name: Vec<u8>,
+    pub file_len: u64,
+    pub header_bytes: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct ReferencePushResult {
+    pub set_id: u16,
+    pub completed: Option<ReceivedFile>,
+    // (filename, bytes_done, bytes_total)
+    pub progress: Option<(Vec<u8>, u64, u64)>,
+}
+
+// Parses just the FileListTransfer file header (available at the start of the
+// first split fragment), without waiting for the whole file.
+pub fn peek_file_header(data: &[u8]) -> Option<FileHeaderInfo> {
+    let mut br = BitReader::new(data);
+    br.read_u8()?;
+    br.read_u8()?;
+    br.read_u32()?;
+    br.read_u32()?;
+    br.read_u32()?;
+    br.read_u16()?;
+    let name = decode_string(&mut br, 512)?;
+    let _file_index = br.read_compressed_u32()?;
+    let file_len = br.read_compressed_u32()? as u64;
+    br.align_read();
+    let header_bytes = ((br.bit_pos() + 7) / 8) as u64;
+    Some(FileHeaderInfo { name, file_len, header_bytes })
+}
+
 pub struct FileListReceiver {
     active: bool,
     set_id: u16,
@@ -113,8 +146,8 @@ impl FileListReceiver {
     }
 
     // Incremental reference push used by FileListTransfer when the server
-    // streams a large file in chunks. Returns (setID to ACK, completed file).
-    pub fn handle_reference_push(&mut self, data: &[u8]) -> Option<(u16, Option<ReceivedFile>)> {
+    // streams a large file in chunks.
+    pub fn handle_reference_push(&mut self, data: &[u8]) -> Option<ReferencePushResult> {
         let mut br = BitReader::new(data);
         br.read_u8()?;
         // FileListNodeContext
@@ -130,15 +163,15 @@ impl FileListReceiver {
         let chunk_len = br.read_compressed_u32()? as usize;
         let last_chunk = br.read_bit()?;
         if total_len > 512 * 1024 * 1024 {
-            return Some((set_id, None));
+            return Some(ReferencePushResult { set_id, completed: None, progress: None });
         }
         br.align_read();
         let chunk = match br.read_bytes(chunk_len) {
             Some(c) => c,
-            None => return Some((set_id, None)),
+            None => return Some(ReferencePushResult { set_id, completed: None, progress: None }),
         };
         if offset.saturating_add(chunk_len) > total_len {
-            return Some((set_id, None));
+            return Some(ReferencePushResult { set_id, completed: None, progress: None });
         }
         let entry = self
             .pushed
@@ -148,12 +181,21 @@ impl FileListReceiver {
             entry.resize(total_len, 0);
         }
         entry[offset..offset + chunk_len].copy_from_slice(&chunk);
+        let progress = Some((
+            name.clone(),
+            (offset + chunk_len) as u64,
+            total_len as u64,
+        ));
         if last_chunk {
             let file_data = self.pushed.remove(&file_index).unwrap_or_default();
             self.mark_file_done();
-            Some((set_id, Some(ReceivedFile { name, data: file_data })))
+            Some(ReferencePushResult {
+                set_id,
+                completed: Some(ReceivedFile { name, data: file_data }),
+                progress,
+            })
         } else {
-            Some((set_id, None))
+            Some(ReferencePushResult { set_id, completed: None, progress })
         }
     }
 

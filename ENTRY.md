@@ -56,9 +56,14 @@
    - 最终全量校验，输出 verified/skipped/filled/failed 统计
 6. **CLI 与输出兼容**
    - 子命令 `listen` / `download`
-   - 参数：`--host --port --name --password --out --only --force --list-files --manifest --save-streams --jsonl --log --duration --timeout --reconnect --reconnect-delay --spawn --max-hex --verbose`，另加 `--target`
+   - 参数：`--host --port --name --password --out --only --force --list-files --manifest --save-streams --jsonl --log --duration --timeout --reconnect --reconnect-delay --spawn --max-hex --verbose`，另加 `--target`、`--progress-json`（别名 `--progress`）、`--progress-interval`
    - 退出码：0 成功、1 连接/协议错、2 下载超时、64 参数错；Ctrl+C 视为正常退出
    - 终端日志格式与 JSONL 类型/字段兼容旧版；`manifest.json` 字段兼容
+   - 进度输出：`--progress-json` 将进度以 JSON Lines 输出到 stdout（同时写入 `--jsonl`）；`--progress-interval SEC` 控制刷新间隔（默认 0.5 秒）
+   - 进度事件格式：
+     - 总进度：`{"ts":...,"type":"progress","scope":"overall","files_done":...,"files_total":...,"bytes_done":...,"bytes_total":null|...,"percent":...}`
+     - 文件进度：`{"ts":...,"type":"progress","scope":"file","file":"...","bytes_done":...,"bytes_total":...,"percent":...}`
+     - 04rel004/04rel006 无 size 时 `bytes_total` 为 `null`，overall `percent` 按已完成文件比例 + 当前文件字节比例估算
    - 文本解码：UTF-8 优先，失败按 GBK/CP936，再失败用 `\xNN`
 7. **部署**
    - 单可执行文件；只依赖少量纯 Rust crates（flate2、sha1、encoding_rs 等）
@@ -126,5 +131,6 @@ src/
   - 两份 manifest 与旧样本 manifest 的文件集合完全一致；GBK 文件名需用 verify_manifest.py --gbk
   - 实测中发现并修复：数据报头是无时间戳的 sliding-window 格式；收到 accepted 后必须回 ID_NEW_INCOMING_CONNECTION；ReadCompressed/WriteCompressed 整数实际按网络序处理
 - [ ] 本地四测试服（0.4.7.0 / 04rel006 等）联调
+- [x] 进度输出：传输层分片进度事件、单文件/总进度节流、`--progress-json` stdout JSON Lines（2026-12-18 实测 183 与 114 单文件下载）
 - [ ] 丢包/边界 bug 修复
 - 提交记录：baseline 90667d6 → ENTRY 425ee8a → 初始协议 adf41f9 → 目录重构 b80a326 → 初版实现 dabf4b4 / 6d5cf30 → 传输修复 4df10e8

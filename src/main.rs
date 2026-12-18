@@ -5,8 +5,10 @@ use downloader::store::{
     equal_sha1, glob_match, local_matches, normalize_rel, rel_to_path, sha1_of_bytes, sha1_of_file,
 };
 use downloader::stream::bitstream::hex_encode;
-use downloader::stream::filelist::{FileListReceiver, ReceivedFile};
-use downloader::stream::transport::{Reliability, Transport};
+use downloader::stream::filelist::{
+    peek_file_header, FileHeaderInfo, FileListReceiver, ReceivedFile,
+};
+use downloader::stream::transport::{MessageProgress, Reliability, Transport};
 use downloader::text::{escape_for_log, json_escape, json_string, to_utf8_lossy};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -55,6 +57,8 @@ struct Options {
     spawn: bool,
     verbose: bool,
     reconnect: bool,
+    progress_json: bool,
+    progress_interval: f64,
     version: Version,
 }
 
@@ -81,6 +85,8 @@ impl Default for Options {
             spawn: false,
             verbose: false,
             reconnect: false,
+            progress_json: false,
+            progress_interval: 0.5,
             version: Version::V0471,
         }
     }
@@ -123,6 +129,18 @@ impl Output {
         if let Some(f) = self.jsonl.as_mut() {
             let _ = writeln!(f, "{}", s);
             let _ = f.flush();
+        }
+    }
+
+    fn stdout_json(&mut self, s: &str) {
+        println!("{}", s);
+        let _ = std::io::stdout().flush();
+    }
+
+    fn progress(&mut self, s: &str, to_stdout: bool) {
+        self.json(s);
+        if to_stdout {
+            self.stdout_json(s);
         }
     }
 }
@@ -170,6 +188,21 @@ fn append_part(path: &PathBuf) -> PathBuf {
     PathBuf::from(os)
 }
 
+struct ActiveFileProgress {
+    bytes_done: u64,
+    bytes_total: u64,
+    last_emit: Instant,
+    last_percent: f64,
+}
+
+fn progress_percent(done: u64, total: u64) -> f64 {
+    if total == 0 {
+        100.0
+    } else {
+        ((done as f64) * 10000.0 / (total as f64)).round() / 100.0
+    }
+}
+
 struct Session<'a> {
     opt: &'a Options,
     out: &'a mut Output,
@@ -200,6 +233,15 @@ struct Session<'a> {
     finish_at: Instant,
     result: i32,
     start: Instant,
+    files_total: usize,
+    selected_bytes_total: Option<u64>,
+    progress_files_done: usize,
+    progress_bytes_done: u64,
+    active_files: BTreeMap<Vec<u8>, ActiveFileProgress>,
+    progress_keys: BTreeMap<u64, Option<FileHeaderInfo>>,
+    last_overall_progress: Instant,
+    last_overall_bytes_done: u64,
+    last_overall_files_done: usize,
 }
 
 impl<'a> Session<'a> {
@@ -236,6 +278,15 @@ impl<'a> Session<'a> {
             finish_at: now,
             result: 0,
             start: now,
+            files_total: 0,
+            selected_bytes_total: None,
+            progress_files_done: 0,
+            progress_bytes_done: 0,
+            active_files: BTreeMap::new(),
+            progress_keys: BTreeMap::new(),
+            last_overall_progress: now - Duration::from_secs(10),
+            last_overall_bytes_done: 0,
+            last_overall_files_done: 0,
         })
     }
 
@@ -345,6 +396,167 @@ impl<'a> Session<'a> {
         true
     }
 
+    fn update_file_progress(&mut self, name: Vec<u8>, bytes_done: u64, bytes_total: u64) {
+        let now = Instant::now();
+        let interval_secs = if self.opt.progress_interval > 0.0 {
+            self.opt.progress_interval
+        } else {
+            0.05
+        };
+        let interval = Duration::from_secs_f64(interval_secs);
+        let percent = progress_percent(bytes_done, bytes_total);
+        let emit;
+        if let Some(entry) = self.active_files.get_mut(&name) {
+            entry.bytes_done = bytes_done;
+            entry.bytes_total = bytes_total;
+            if now.duration_since(entry.last_emit) >= interval
+                || (percent - entry.last_percent).abs() >= 1.0
+            {
+                entry.last_emit = now;
+                entry.last_percent = percent;
+                emit = true;
+            } else {
+                emit = false;
+            }
+        } else {
+            self.active_files.insert(
+                name.clone(),
+                ActiveFileProgress {
+                    bytes_done,
+                    bytes_total,
+                    last_emit: now,
+                    last_percent: percent,
+                },
+            );
+            emit = true;
+        }
+        if emit {
+            self.emit_file_progress_json(&name, bytes_done, bytes_total);
+        }
+    }
+
+    fn emit_file_progress_json(&mut self, name: &[u8], bytes_done: u64, bytes_total: u64) {
+        let percent = progress_percent(bytes_done, bytes_total);
+        let json = format!(
+            "{{\"ts\":{},\"type\":\"progress\",\"scope\":\"file\",\"file\":{},\"bytes_done\":{},\"bytes_total\":{},\"percent\":{:.2}}}",
+            epoch_ms(),
+            json_string(name),
+            bytes_done,
+            bytes_total,
+            percent
+        );
+        let to_stdout = self.opt.progress_json;
+        self.out.progress(&json, to_stdout);
+    }
+
+    fn emit_overall_progress(&mut self, force: bool) {
+        if self.opt.mode != "download" || self.opt.list_files || self.files_total == 0 {
+            return;
+        }
+        let now = Instant::now();
+        let interval_secs = if self.opt.progress_interval > 0.0 {
+            self.opt.progress_interval
+        } else {
+            0.05
+        };
+        let active_bytes: u64 = self.active_files.values().map(|a| a.bytes_done).sum();
+        let bytes_done = self.progress_bytes_done.saturating_add(active_bytes);
+        let changed = bytes_done != self.last_overall_bytes_done
+            || self.progress_files_done != self.last_overall_files_done;
+        if !force
+            && (!changed
+                || now.duration_since(self.last_overall_progress).as_secs_f64() < interval_secs)
+        {
+            return;
+        }
+        self.last_overall_progress = now;
+        self.last_overall_bytes_done = bytes_done;
+        self.last_overall_files_done = self.progress_files_done;
+        let bytes_total = self.selected_bytes_total;
+        let percent = match bytes_total {
+            Some(total) => progress_percent(bytes_done, total),
+            None => {
+                if self.files_total == 0 {
+                    0.0
+                } else {
+                    let active_fraction: f64 = self
+                        .active_files
+                        .values()
+                        .map(|a| {
+                            if a.bytes_total > 0 {
+                                (a.bytes_done as f64 / a.bytes_total as f64).min(1.0)
+                            } else {
+                                0.0
+                            }
+                        })
+                        .sum();
+                    let done_units = self.progress_files_done as f64 + active_fraction;
+                    ((done_units * 10000.0 / (self.files_total as f64))
+                        .clamp(0.0, 10000.0)
+                        .round())
+                        / 100.0
+                }
+            }
+        };
+        let bytes_total_json = match bytes_total {
+            Some(v) => v.to_string(),
+            None => "null".to_string(),
+        };
+        let json = format!(
+            "{{\"ts\":{},\"type\":\"progress\",\"scope\":\"overall\",\"files_done\":{},\"files_total\":{},\"bytes_done\":{},\"bytes_total\":{},\"percent\":{:.2}}}",
+            epoch_ms(),
+            self.progress_files_done,
+            self.files_total,
+            bytes_done,
+            bytes_total_json,
+            percent
+        );
+        let to_stdout = self.opt.progress_json;
+        self.out.progress(&json, to_stdout);
+    }
+
+    fn handle_file_progress(&mut self, mp: MessageProgress) {
+        if self.opt.mode != "download" || self.opt.list_files {
+            return;
+        }
+        let key = if mp.reliability == 3 {
+            ((mp.ordering_channel as u64) << 32) | (mp.ordering_index as u64)
+        } else {
+            (1u64 << 63) | (mp.split_id as u64)
+        };
+        let header: Option<FileHeaderInfo>;
+        if let Some(existing) = self.progress_keys.get(&key) {
+            match existing {
+                Some(info) => header = Some(info.clone()),
+                None => return,
+            }
+        } else if let Some(first) = &mp.first_fragment {
+            if first.is_empty() || first[0] != self.opt.version.ids().file_list_file {
+                self.progress_keys.insert(key, None);
+                return;
+            }
+            match peek_file_header(first) {
+                Some(info) => {
+                    self.progress_keys.insert(key, Some(info.clone()));
+                    header = Some(info);
+                }
+                None => {
+                    self.progress_keys.insert(key, None);
+                    return;
+                }
+            }
+        } else {
+            return;
+        }
+        if let Some(info) = header {
+            let done = mp
+                .bytes_received
+                .saturating_sub(info.header_bytes)
+                .min(info.file_len);
+            self.update_file_progress(info.name, done, info.file_len);
+        }
+    }
+
     fn on_file(&mut self, file: ReceivedFile) {
         let raw_name = file.name.clone();
         let rel = match normalize_rel(&raw_name) {
@@ -394,6 +606,10 @@ impl<'a> Session<'a> {
         }
         self.files_done += 1;
         self.batch_received += 1;
+        self.progress_files_done += 1;
+        self.progress_bytes_done = self.progress_bytes_done.saturating_add(len as u64);
+        self.active_files.remove(&rel);
+        self.emit_file_progress_json(&rel, len as u64, len as u64);
         let line = format!(
             "[file] {} {} bytes sha1=OK ({}/{})",
             escape_for_log(&to_utf8_lossy(&rel)),
@@ -409,6 +625,7 @@ impl<'a> Session<'a> {
             len
         );
         self.out.json(&json);
+        self.emit_overall_progress(true);
     }
 
     fn prepare_download(&mut self) {
@@ -420,6 +637,12 @@ impl<'a> Session<'a> {
         self.files_done = 0;
         self.files_skipped = 0;
         self.files_failed = 0;
+        self.progress_files_done = 0;
+        self.progress_bytes_done = 0;
+        self.active_files.clear();
+        self.progress_keys.clear();
+        self.last_overall_bytes_done = 0;
+        self.last_overall_files_done = 0;
         let join_files = self.join.files.clone();
         for f in join_files {
             let rel = match normalize_rel(&f.name) {
@@ -459,6 +682,11 @@ impl<'a> Session<'a> {
                 self.pending.push(copy);
             } else {
                 self.files_skipped += 1;
+                self.progress_files_done += 1;
+                if let Ok(md) = fs::metadata(&local) {
+                    self.progress_bytes_done =
+                        self.progress_bytes_done.saturating_add(md.len());
+                }
                 let line = format!(
                     "[skip] {} (sha1 matches)",
                     escape_for_log(&to_utf8_lossy(&rel))
@@ -472,6 +700,14 @@ impl<'a> Session<'a> {
                 self.out.json(&json);
             }
         }
+        self.files_total = self.selected.len();
+        self.selected_bytes_total = if !self.selected.is_empty()
+            && self.selected.iter().all(|f| f.has_size)
+        {
+            Some(self.selected.iter().map(|f| f.size as u64).sum())
+        } else {
+            None
+        };
         if self.pending.is_empty() {
             let line = format!(
                 "[download] nothing to download ({} file(s) already up to date)",
@@ -479,6 +715,7 @@ impl<'a> Session<'a> {
             );
             self.out.line(&line);
         }
+        self.emit_overall_progress(true);
     }
 
     fn fill_duplicate(&mut self, f: &StoreFile) -> bool {
@@ -503,8 +740,10 @@ impl<'a> Session<'a> {
             if fs::copy(&src_path, &part).is_err() {
                 continue;
             }
+            let mut part_size = 0u64;
             let ok = match sha1_of_file(&part) {
                 Some((digest, size)) => {
+                    part_size = size;
                     equal_sha1(&digest, &f.sha1)
                         && (!f.has_size || size == f.size as u64)
                 }
@@ -531,6 +770,10 @@ impl<'a> Session<'a> {
                 json_string(&src.name)
             );
             self.out.json(&json);
+            self.progress_files_done += 1;
+            self.progress_bytes_done = self.progress_bytes_done.saturating_add(part_size);
+            self.active_files.remove(&f.name);
+            self.emit_file_progress_json(&f.name, part_size, part_size);
             return true;
         }
         false
@@ -540,15 +783,22 @@ impl<'a> Session<'a> {
         let mut verified = 0usize;
         let mut filled = 0usize;
         let mut failed = 0usize;
+        let mut verified_bytes = 0u64;
         let selected = self.selected.clone();
         for f in &selected {
             if local_matches(&self.opt.out_dir, f) {
                 verified += 1;
+                let path = PathBuf::from(&self.opt.out_dir).join(rel_to_path(&f.name));
+                verified_bytes = verified_bytes
+                    .saturating_add(fs::metadata(&path).map(|m| m.len()).unwrap_or(0));
                 continue;
             }
             if self.fill_duplicate(f) {
                 verified += 1;
                 filled += 1;
+                let path = PathBuf::from(&self.opt.out_dir).join(rel_to_path(&f.name));
+                verified_bytes = verified_bytes
+                    .saturating_add(fs::metadata(&path).map(|m| m.len()).unwrap_or(0));
                 continue;
             }
             failed += 1;
@@ -566,6 +816,9 @@ impl<'a> Session<'a> {
         }
         self.files_done = verified;
         self.files_failed = failed;
+        self.progress_files_done = verified;
+        self.progress_bytes_done = verified_bytes;
+        self.active_files.clear();
         let line = format!(
             "[download] done: {}/{} verified, {} skipped at start, {} filled from duplicate sha1, {} failed",
             verified,
@@ -585,6 +838,7 @@ impl<'a> Session<'a> {
             failed
         );
         self.out.json(&json);
+        self.emit_overall_progress(true);
         self.finished = true;
         self.finish_at = Instant::now() + Duration::from_millis(300);
     }
@@ -945,15 +1199,17 @@ impl<'a> Session<'a> {
             }
             self.maybe_batch_done();
         } else if id == ids.file_list_reference_push {
-            if let Some((set_id, completed)) = self.receiver.handle_reference_push(&msg) {
+            if let Some(res) = self.receiver.handle_reference_push(&msg) {
                 let ack = vec![
                     ids.file_list_reference_push_ack,
-                    (set_id >> 8) as u8,
-                    (set_id & 0xFF) as u8,
+                    (res.set_id >> 8) as u8,
+                    (res.set_id & 0xFF) as u8,
                 ];
                 let _ = self.transport.send_message(ack, Reliability::Reliable, 0);
-                if let Some(file) = completed {
+                if let Some(file) = res.completed {
                     self.on_file(file);
+                } else if let Some((name, done, total)) = res.progress {
+                    self.update_file_progress(name, done, total);
                 }
                 self.maybe_batch_done();
             }
@@ -980,10 +1236,16 @@ impl<'a> Session<'a> {
                 break;
             }
             let messages = self.transport.poll();
+            for mp in self.transport.take_progress() {
+                self.handle_file_progress(mp);
+            }
             for msg in messages {
                 self.handle_message(msg);
             }
             self.maybe_batch_done();
+            if self.opt.mode == "download" && !self.opt.list_files && !self.finished {
+                self.emit_overall_progress(false);
+            }
             let now = Instant::now();
             if self.finished && self.result != 0 && now >= self.finish_at {
                 result = self.result;
@@ -1079,6 +1341,8 @@ Options:\n\
   --log FILE          append human-readable output to FILE\n\
   --duration SEC      listen mode: exit after SEC seconds (0 = forever)\n\
   --timeout SEC       download mode: overall timeout (default 300, 0 = off)\n\
+  --progress-json     print download progress as JSON Lines to stdout\n\
+  --progress-interval SEC  seconds between progress updates (default 0.5)\n\
   --reconnect         listen mode: reconnect when disconnected\n\
   --reconnect-delay S seconds between reconnects (default 5)\n\
   --spawn             try to select a class and spawn (best effort)\n\
@@ -1234,7 +1498,18 @@ fn parse_args() -> Result<Options, i32> {
                 },
                 Err(e) => return Err(e),
             },
+            "--progress-interval" => match take_value(&args, &mut i, inline, &key) {
+                Ok(v) => match v.parse::<f64>() {
+                    Ok(x) => opt.progress_interval = x,
+                    Err(_) => {
+                        eprintln!("downloader: invalid value for {}: {}", key, v);
+                        return Err(64);
+                    }
+                },
+                Err(e) => return Err(e),
+            },
             "--force" => opt.force = true,
+            "--progress" | "--progress-json" => opt.progress_json = true,
             "--list-files" => opt.list_files = true,
             "--spawn" => opt.spawn = true,
             "--verbose" => opt.verbose = true,

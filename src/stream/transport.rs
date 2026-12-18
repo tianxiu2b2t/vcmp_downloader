@@ -51,6 +51,21 @@ struct InternalPacket {
 struct SplitAssembly {
     count: u32,
     frags: BTreeMap<u32, InternalPacket>,
+    bytes_received: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct MessageProgress {
+    pub reliability: u8,
+    pub ordering_channel: u8,
+    pub ordering_index: u32,
+    pub split_id: u16,
+    pub part_index: u32,
+    pub part_count: u32,
+    pub fragments_received: u32,
+    pub bytes_received: u64,
+    // Present only for the event that carries fragment index 0.
+    pub first_fragment: Option<Vec<u8>>,
 }
 
 pub struct Transport {
@@ -80,6 +95,7 @@ pub struct Transport {
     last_reliable_send: Instant,
     dead_reported: bool,
     outbox: Vec<Vec<u8>>,
+    progress_outbox: Vec<MessageProgress>,
     pub connected: bool,
     pub last_error: Option<String>,
     pub handshake_error: Option<String>,
@@ -185,6 +201,7 @@ impl Transport {
             last_reliable_send: now,
             dead_reported: false,
             outbox: Vec::new(),
+            progress_outbox: Vec::new(),
             connected: false,
             last_error: None,
             handshake_error: None,
@@ -465,15 +482,44 @@ impl Transport {
         }
         let id = p.split_id;
         let count = p.split_count;
-        let entry = self.splits.entry(id).or_insert_with(|| SplitAssembly {
-            count,
-            frags: BTreeMap::new(),
-        });
-        if entry.count != count {
-            return None;
+        let idx = p.split_index;
+        let data_len = p.data.len() as u64;
+        let reliability = p.reliability;
+        let ordering_channel = p.ordering_channel;
+        let ordering_index = p.ordering_index;
+        let first_fragment = if idx == 0 { Some(p.data.clone()) } else { None };
+        let mut progress: Option<MessageProgress> = None;
+        let complete;
+        {
+            let entry = self.splits.entry(id).or_insert_with(|| SplitAssembly {
+                count,
+                frags: BTreeMap::new(),
+                bytes_received: 0,
+            });
+            if entry.count != count || entry.frags.contains_key(&idx) {
+                return None;
+            }
+            entry.frags.insert(idx, p);
+            entry.bytes_received = entry.bytes_received.saturating_add(data_len);
+            complete = entry.frags.len() as u32 == entry.count;
+            if !complete {
+                progress = Some(MessageProgress {
+                    reliability,
+                    ordering_channel,
+                    ordering_index,
+                    split_id: id,
+                    part_index: idx,
+                    part_count: count,
+                    fragments_received: entry.frags.len() as u32,
+                    bytes_received: entry.bytes_received,
+                    first_fragment,
+                });
+            }
         }
-        entry.frags.entry(p.split_index).or_insert(p);
-        if entry.frags.len() as u32 != entry.count {
+        if let Some(pr) = progress {
+            self.progress_outbox.push(pr);
+        }
+        if !complete {
             return None;
         }
         let assembly = match self.splits.remove(&id) {
@@ -739,6 +785,10 @@ impl Transport {
             self.handshake_attempt = self.handshake_attempt.wrapping_add(1);
             self.send_request1(MTU_SIZES[idx]);
         }
+    }
+
+    pub fn take_progress(&mut self) -> Vec<MessageProgress> {
+        std::mem::take(&mut self.progress_outbox)
     }
 
     // Drains the socket, delivers finished messages, ACKs received datagrams and
