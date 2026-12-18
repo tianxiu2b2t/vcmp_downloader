@@ -1,0 +1,40 @@
+{
+  "server_version": "04rel006",
+  "files": [
+    {
+      "name": "archive/sample.7z",
+      "size": 210,
+      "sha1": "157b1ccd8018d9dc38efbfb31c53a67f53a25822"
+    },
+    {
+      "name": "blob/pattern_1m.bin",
+      "size": 1048576,
+      "sha1": "ecfc8e86fdd83811f9cc9bf500993b63069923be"
+    },
+    {
+      "name": "blob/random_64k.bin",
+      "size": 65536,
+      "sha1": "aeabd3174aa0ee4d6700482bb2848164b75737a3"
+    },
+    {
+      "name": "file with spaces.txt",
+      "size": 34,
+      "sha1": "51f7fdf13258f9270e8e0af5caecdff1de437b05"
+    },
+    {
+      "name": "hello.txt",
+      "size": 38,
+      "sha1": "cd708c1e08d3918aec5fdbaad9d8e7e71aeb6fef"
+    },
+    {
+      "name": "notes/readme.txt",
+      "size": 165,
+      "sha1": "40b5a4f7e994c9eab0b818cc2cff865dd5e6d974"
+    },
+    {
+      "name": "server_info.txt",
+      "size": 51,
+      "sha1": "290a45bb83aa1df2d5623c5973de6a6c3cdf1c6e"
+    }
+  ]
+}

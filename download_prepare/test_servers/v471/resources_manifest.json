@@ -1,0 +1,40 @@
+{
+  "server_version": "0.4.7.1",
+  "files": [
+    {
+      "name": "archive/sample.7z",
+      "size": 208,
+      "sha1": "91c84a766ce9ad04614c5b3e794eaa7e67943225"
+    },
+    {
+      "name": "blob/pattern_1m.bin",
+      "size": 1048576,
+      "sha1": "ecfc8e86fdd83811f9cc9bf500993b63069923be"
+    },
+    {
+      "name": "blob/random_64k.bin",
+      "size": 65536,
+      "sha1": "e026f24401e0863e605f3b394f414e2784a17072"
+    },
+    {
+      "name": "file with spaces.txt",
+      "size": 33,
+      "sha1": "8c99a46ffd292d4dbdcb95ea242ae17b9af87da9"
+    },
+    {
+      "name": "hello.txt",
+      "size": 37,
+      "sha1": "ead8daf99722d0ce0733738deaf48f46735db46a"
+    },
+    {
+      "name": "notes/readme.txt",
+      "size": 164,
+      "sha1": "ccac8e9c9fdd897c2a82c959461fb1ae0bb03b97"
+    },
+    {
+      "name": "server_info.txt",
+      "size": 50,
+      "sha1": "d2a7dfddb660ff7996d5ba6347861f68e88e0dc1"
+    }
+  ]
+}
