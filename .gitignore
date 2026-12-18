@@ -1,3 +1,28 @@
-/target
-/downloads
-/.tmp_capture
+# Rust build output
+/target/
+/dist/
+**/*.rs.bk
+
+# Runtime output
+/downloads/
+/.tmp_capture/
+*.part
+
+# Local secrets / environment
+/.secrets/
+.env
+.env.*
+*.pem
+*.key
+
+# Local editor / history metadata
+/.lh/
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+
+# Reference C++ build output
+download_prepare/build*/
+download_prepare/vcmpbot/build*/

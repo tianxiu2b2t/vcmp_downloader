@@ -8,7 +8,7 @@ fn escape_bytes(raw: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut out: Vec<u8> = Vec::new();
     for &c in raw {
-        if c >= 0x20 && c < 0x7f && c != b'\\' {
+        if (0x20..0x7f).contains(&c) && c != b'\\' {
             out.push(c);
         } else if c == b'\\' {
             out.extend_from_slice(b"\\\\");

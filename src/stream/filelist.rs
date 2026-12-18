@@ -38,8 +38,12 @@ pub fn peek_file_header(data: &[u8]) -> Option<FileHeaderInfo> {
     let _file_index = br.read_compressed_u32()?;
     let file_len = br.read_compressed_u32()? as u64;
     br.align_read();
-    let header_bytes = ((br.bit_pos() + 7) / 8) as u64;
-    Some(FileHeaderInfo { name, file_len, header_bytes })
+    let header_bytes = br.bit_pos().div_ceil(8) as u64;
+    Some(FileHeaderInfo {
+        name,
+        file_len,
+        header_bytes,
+    })
 }
 
 pub struct FileListReceiver {
@@ -142,7 +146,10 @@ impl FileListReceiver {
         }
         let data_bytes = br.read_bytes(file_len)?;
         self.mark_file_done();
-        Some(ReceivedFile { name, data: data_bytes })
+        Some(ReceivedFile {
+            name,
+            data: data_bytes,
+        })
     }
 
     // Incremental reference push used by FileListTransfer when the server
@@ -163,15 +170,29 @@ impl FileListReceiver {
         let chunk_len = br.read_compressed_u32()? as usize;
         let last_chunk = br.read_bit()?;
         if total_len > 512 * 1024 * 1024 {
-            return Some(ReferencePushResult { set_id, completed: None, progress: None });
+            return Some(ReferencePushResult {
+                set_id,
+                completed: None,
+                progress: None,
+            });
         }
         br.align_read();
         let chunk = match br.read_bytes(chunk_len) {
             Some(c) => c,
-            None => return Some(ReferencePushResult { set_id, completed: None, progress: None }),
+            None => {
+                return Some(ReferencePushResult {
+                    set_id,
+                    completed: None,
+                    progress: None,
+                });
+            }
         };
         if offset.saturating_add(chunk_len) > total_len {
-            return Some(ReferencePushResult { set_id, completed: None, progress: None });
+            return Some(ReferencePushResult {
+                set_id,
+                completed: None,
+                progress: None,
+            });
         }
         let entry = self
             .pushed
@@ -181,21 +202,24 @@ impl FileListReceiver {
             entry.resize(total_len, 0);
         }
         entry[offset..offset + chunk_len].copy_from_slice(&chunk);
-        let progress = Some((
-            name.clone(),
-            (offset + chunk_len) as u64,
-            total_len as u64,
-        ));
+        let progress = Some((name.clone(), (offset + chunk_len) as u64, total_len as u64));
         if last_chunk {
             let file_data = self.pushed.remove(&file_index).unwrap_or_default();
             self.mark_file_done();
             Some(ReferencePushResult {
                 set_id,
-                completed: Some(ReceivedFile { name, data: file_data }),
+                completed: Some(ReceivedFile {
+                    name,
+                    data: file_data,
+                }),
                 progress,
             })
         } else {
-            Some(ReferencePushResult { set_id, completed: None, progress })
+            Some(ReferencePushResult {
+                set_id,
+                completed: None,
+                progress,
+            })
         }
     }
 
@@ -205,5 +229,11 @@ impl FileListReceiver {
 
     pub fn got_header(&self) -> bool {
         self.got_header
+    }
+}
+
+impl Default for FileListReceiver {
+    fn default() -> Self {
+        Self::new()
     }
 }

@@ -9,7 +9,10 @@ pub struct BitWriter {
 
 impl BitWriter {
     pub fn new() -> Self {
-        Self { data: Vec::new(), bit_len: 0 }
+        Self {
+            data: Vec::new(),
+            bit_len: 0,
+        }
     }
 
     pub fn bit_len(&self) -> usize {
@@ -90,8 +93,8 @@ impl BitWriter {
                 self.write_bit(true);
             } else {
                 self.write_bit(false);
-                for j in 0..=idx {
-                    self.write_u8(bytes[j]);
+                for &b in &bytes[..=idx] {
+                    self.write_u8(b);
                 }
                 return;
             }
@@ -107,17 +110,23 @@ impl BitWriter {
     }
 
     pub fn bytes(&self) -> &[u8] {
-        &self.data[..(self.bit_len + 7) / 8]
+        &self.data[..self.bit_len.div_ceil(8)]
     }
 
     pub fn into_bytes(mut self) -> Vec<u8> {
-        self.data.truncate((self.bit_len + 7) / 8);
+        self.data.truncate(self.bit_len.div_ceil(8));
         self.data
     }
 
     pub fn write_bit_from(&mut self, data: &[u8], bit_index: usize) {
         let b = data.get(bit_index >> 3).copied().unwrap_or(0);
         self.write_bit(((b >> (7 - (bit_index & 7))) & 1) != 0);
+    }
+}
+
+impl Default for BitWriter {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -129,11 +138,19 @@ pub struct BitReader<'a> {
 
 impl<'a> BitReader<'a> {
     pub fn new(data: &'a [u8]) -> Self {
-        Self { data, bit_pos: 0, bit_end: data.len() * 8 }
+        Self {
+            data,
+            bit_pos: 0,
+            bit_end: data.len() * 8,
+        }
     }
 
     pub fn with_bit_len(data: &'a [u8], bit_len: usize) -> Self {
-        Self { data, bit_pos: 0, bit_end: bit_len.min(data.len() * 8) }
+        Self {
+            data,
+            bit_pos: 0,
+            bit_end: bit_len.min(data.len() * 8),
+        }
     }
 
     pub fn bit_pos(&self) -> usize {
@@ -221,8 +238,8 @@ impl<'a> BitReader<'a> {
                 bytes[idx] = 0;
                 current -= 1;
             } else {
-                for j in 0..=idx {
-                    bytes[j] = self.read_u8()?;
+                for b in bytes.iter_mut().take(idx + 1) {
+                    *b = self.read_u8()?;
                 }
                 return Some(u32::from_be_bytes(bytes));
             }
@@ -238,7 +255,7 @@ impl<'a> BitReader<'a> {
     }
 
     pub fn read_bit_data(&mut self, bit_count: usize) -> Option<Vec<u8>> {
-        let mut out = vec![0u8; (bit_count + 7) / 8];
+        let mut out = vec![0u8; bit_count.div_ceil(8)];
         for i in 0..bit_count {
             if self.read_bit()? {
                 out[i >> 3] |= 1 << (7 - (i & 7));

@@ -56,7 +56,10 @@ pub fn normalize_rel(input: &[u8]) -> Option<Vec<u8>> {
     let mut result: Vec<u8> = Vec::new();
     let mut start = 0usize;
     loop {
-        let pos = s[start..].iter().position(|&b| b == b'/').map(|p| start + p);
+        let pos = s[start..]
+            .iter()
+            .position(|&b| b == b'/')
+            .map(|p| start + p);
         let end = pos.unwrap_or(s.len());
         let seg = &s[start..end];
         if !seg.is_empty() && seg != b"." {
@@ -124,9 +127,7 @@ pub fn local_matches(out_dir: &str, f: &StoreFile) -> bool {
         return false;
     }
     match sha1_of_file(&path) {
-        Some((digest, size)) => {
-            digest == f.sha1 && (!f.has_size || size == f.size as u64)
-        }
+        Some((digest, size)) => digest == f.sha1 && (!f.has_size || size == f.size as u64),
         None => false,
     }
 }

@@ -1,13 +1,13 @@
 use downloader::progress::IProgress;
 use downloader::protocols::{
-    parse_chat, parse_player_text, parse_stream, JoinInfo, StoreFile, Version,
+    JoinInfo, StoreFile, Version, parse_chat, parse_player_text, parse_stream,
 };
 use downloader::store::{
     equal_sha1, glob_match, local_matches, normalize_rel, rel_to_path, sha1_of_bytes, sha1_of_file,
 };
 use downloader::stream::bitstream::hex_encode;
 use downloader::stream::filelist::{
-    peek_file_header, FileHeaderInfo, FileListReceiver, ReceivedFile,
+    FileHeaderInfo, FileListReceiver, ReceivedFile, peek_file_header,
 };
 use downloader::stream::transport::{MessageProgress, Reliability, Transport};
 use downloader::text::{escape_for_log, json_escape, json_string, to_utf8_lossy};
@@ -102,14 +102,22 @@ impl Output {
     fn new(opt: &Options) -> Self {
         let mut log = None;
         if !opt.log_file.is_empty() {
-            match OpenOptions::new().create(true).append(true).open(&opt.log_file) {
+            match OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&opt.log_file)
+            {
                 Ok(f) => log = Some(f),
                 Err(_) => eprintln!("downloader: cannot open log file"),
             }
         }
         let mut jsonl = None;
         if !opt.jsonl.is_empty() {
-            match OpenOptions::new().create(true).append(true).open(&opt.jsonl) {
+            match OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&opt.jsonl)
+            {
                 Ok(f) => jsonl = Some(f),
                 Err(_) => eprintln!("downloader: cannot open jsonl file"),
             }
@@ -183,8 +191,8 @@ fn format_timestamp() -> String {
     }
 }
 
-fn append_part(path: &PathBuf) -> PathBuf {
-    let mut os = path.clone().into_os_string();
+fn append_part(path: &std::path::Path) -> PathBuf {
+    let mut os = path.to_path_buf().into_os_string();
     os.push(".part");
     PathBuf::from(os)
 }
@@ -247,7 +255,8 @@ struct Session<'a> {
 
 impl<'a> Session<'a> {
     fn new(opt: &'a Options, out: &'a mut Output) -> Result<Self, String> {
-        let transport = Transport::connect(opt.version, &opt.host, opt.port, opt.password.as_bytes())?;
+        let transport =
+            Transport::connect(opt.version, &opt.host, opt.port, opt.password.as_bytes())?;
         let now = Instant::now();
         Ok(Self {
             opt,
@@ -294,7 +303,10 @@ impl<'a> Session<'a> {
     fn send_join_packet(&mut self) {
         match self.opt.version.build_join(self.opt.name.as_bytes()) {
             Ok(payload) => {
-                if let Err(e) = self.transport.send_message(payload, Reliability::Reliable, 0) {
+                if let Err(e) = self
+                    .transport
+                    .send_message(payload, Reliability::Reliable, 0)
+                {
                     let line = format!("[error] join: {}", e);
                     self.out.line(&line);
                 }
@@ -309,7 +321,10 @@ impl<'a> Session<'a> {
 
     fn send_store_request(&mut self, list: &[StoreFile]) {
         let payload = self.opt.version.build_store_request(list);
-        if let Err(e) = self.transport.send_message(payload, Reliability::ReliableOrdered, 0) {
+        if let Err(e) = self
+            .transport
+            .send_message(payload, Reliability::ReliableOrdered, 0)
+        {
             let line = format!("[error] store request: {}", e);
             self.out.line(&line);
         }
@@ -386,11 +401,7 @@ impl<'a> Session<'a> {
         drop(file);
         let _ = fs::remove_file(&local);
         if let Err(e) = fs::rename(&part, &local) {
-            let line = format!(
-                "[error] rename failed {}: {}",
-                local.to_string_lossy(),
-                e
-            );
+            let line = format!("[error] rename failed {}: {}", local.to_string_lossy(), e);
             self.out.line(&line);
             return false;
         }
@@ -577,9 +588,7 @@ impl<'a> Session<'a> {
         let mut hash_ok = false;
         if let Some(exp) = &expected {
             let digest = sha1_of_bytes(&file.data);
-            if equal_sha1(&digest, &exp.sha1)
-                && (!exp.has_size || len == exp.size as usize)
-            {
+            if equal_sha1(&digest, &exp.sha1) && (!exp.has_size || len == exp.size as usize) {
                 hash_ok = true;
             }
         }
@@ -668,14 +677,13 @@ impl<'a> Session<'a> {
             self.selected.push(sel);
             let local = PathBuf::from(&self.opt.out_dir).join(rel_to_path(&rel));
             let mut need = true;
-            if !self.opt.force && local.is_file() {
-                if let Some((digest, size)) = sha1_of_file(&local) {
-                    if equal_sha1(&digest, &f.sha1)
-                        && (!f.has_size || size == f.size as u64)
-                    {
-                        need = false;
-                    }
-                }
+            if !self.opt.force
+                && local.is_file()
+                && let Some((digest, size)) = sha1_of_file(&local)
+                && equal_sha1(&digest, &f.sha1)
+                && (!f.has_size || size == f.size as u64)
+            {
+                need = false;
             }
             if need {
                 let mut copy = f.clone();
@@ -743,8 +751,7 @@ impl<'a> Session<'a> {
             let ok = match sha1_of_file(&part) {
                 Some((digest, size)) => {
                     part_size = size;
-                    equal_sha1(&digest, &f.sha1)
-                        && (!f.has_size || size == f.size as u64)
+                    equal_sha1(&digest, &f.sha1) && (!f.has_size || size == f.size as u64)
                 }
                 None => false,
             };
@@ -938,9 +945,18 @@ impl<'a> Session<'a> {
         let mut out = String::new();
         let server = format!("{}:{}", self.opt.host, self.opt.port);
         out.push_str("{\n");
-        out.push_str(&format!("  \"server\": {},\n", json_string(server.as_bytes())));
-        out.push_str(&format!("  \"hostname\": {},\n", json_string(&info.hostname)));
-        out.push_str(&format!("  \"storeurl\": {},\n", json_string(&info.store_url)));
+        out.push_str(&format!(
+            "  \"server\": {},\n",
+            json_string(server.as_bytes())
+        ));
+        out.push_str(&format!(
+            "  \"hostname\": {},\n",
+            json_string(&info.hostname)
+        ));
+        out.push_str(&format!(
+            "  \"storeurl\": {},\n",
+            json_string(&info.store_url)
+        ));
         out.push_str("  \"files\": [\n");
         for (i, f) in info.files.iter().enumerate() {
             let size = if f.has_size {
@@ -1098,7 +1114,8 @@ impl<'a> Session<'a> {
             .is_ok()
         {
             self.spawn_requested = true;
-            self.out.line("[spawn] class offer received, requesting spawn");
+            self.out
+                .line("[spawn] class offer received, requesting spawn");
         }
     }
 
@@ -1128,10 +1145,7 @@ impl<'a> Session<'a> {
         let id = msg[0];
         if id == ids.connection_accepted {
             self.connected = true;
-            let line = format!(
-                "[connect] accepted by {}:{}",
-                self.opt.host, self.opt.port
-            );
+            let line = format!("[connect] accepted by {}:{}", self.opt.host, self.opt.port);
             self.out.line(&line);
             self.send_join_packet();
         } else if id == ids.connection_attempt_failed {
@@ -1250,18 +1264,19 @@ impl<'a> Session<'a> {
                 result = self.result;
                 break;
             }
-            if !self.joined && self.connected && !self.finished {
-                if self.last_join_send.elapsed() >= Duration::from_secs(3)
-                    && self.join_retries < 3
-                {
-                    self.join_retries += 1;
-                    let line = format!(
-                        "[warn] no JOIN response, resending join ({}/3)",
-                        self.join_retries
-                    );
-                    self.out.line(&line);
-                    self.send_join_packet();
-                }
+            if !self.joined
+                && self.connected
+                && !self.finished
+                && self.last_join_send.elapsed() >= Duration::from_secs(3)
+                && self.join_retries < 3
+            {
+                self.join_retries += 1;
+                let line = format!(
+                    "[warn] no JOIN response, resending join ({}/3)",
+                    self.join_retries
+                );
+                self.out.line(&line);
+                self.send_join_packet();
             }
             if self.opt.spawn && self.joined && !self.spawned {
                 if !self.spawn_class_sent {
@@ -1435,112 +1450,112 @@ fn parse_args() -> Result<Options, i32> {
             (arg.clone(), None)
         };
         match key.as_str() {
-            "--host" => match take_value(&args, &mut i, inline, &key) {
-                Ok(v) => opt.host = v,
-                Err(e) => return Err(e),
-            },
-            "--name" => match take_value(&args, &mut i, inline, &key) {
-                Ok(v) => opt.name = v,
-                Err(e) => return Err(e),
-            },
-            "--password" => match take_value(&args, &mut i, inline, &key) {
-                Ok(v) => opt.password = v,
-                Err(e) => return Err(e),
-            },
-            "--out" => match take_value(&args, &mut i, inline, &key) {
-                Ok(v) => opt.out_dir = v,
-                Err(e) => return Err(e),
-            },
-            "--save-streams" => match take_value(&args, &mut i, inline, &key) {
-                Ok(v) => opt.stream_dir = v,
-                Err(e) => return Err(e),
-            },
-            "--manifest" => match take_value(&args, &mut i, inline, &key) {
-                Ok(v) => opt.manifest = v,
-                Err(e) => return Err(e),
-            },
-            "--jsonl" => match take_value(&args, &mut i, inline, &key) {
-                Ok(v) => opt.jsonl = v,
-                Err(e) => return Err(e),
-            },
-            "--log" => match take_value(&args, &mut i, inline, &key) {
-                Ok(v) => opt.log_file = v,
-                Err(e) => return Err(e),
-            },
-            "--only" => match take_value(&args, &mut i, inline, &key) {
-                Ok(v) => opt.only.push(v),
-                Err(e) => return Err(e),
-            },
-            "--target" | "--protocol" => match take_value(&args, &mut i, inline, &key) {
-                Ok(v) => match Version::parse(&v) {
+            "--host" => {
+                let v = take_value(&args, &mut i, inline, &key)?;
+                opt.host = v
+            }
+            "--name" => {
+                let v = take_value(&args, &mut i, inline, &key)?;
+                opt.name = v
+            }
+            "--password" => {
+                let v = take_value(&args, &mut i, inline, &key)?;
+                opt.password = v
+            }
+            "--out" => {
+                let v = take_value(&args, &mut i, inline, &key)?;
+                opt.out_dir = v
+            }
+            "--save-streams" => {
+                let v = take_value(&args, &mut i, inline, &key)?;
+                opt.stream_dir = v
+            }
+            "--manifest" => {
+                let v = take_value(&args, &mut i, inline, &key)?;
+                opt.manifest = v
+            }
+            "--jsonl" => {
+                let v = take_value(&args, &mut i, inline, &key)?;
+                opt.jsonl = v
+            }
+            "--log" => {
+                let v = take_value(&args, &mut i, inline, &key)?;
+                opt.log_file = v
+            }
+            "--only" => {
+                let v = take_value(&args, &mut i, inline, &key)?;
+                opt.only.push(v)
+            }
+            "--target" | "--protocol" => {
+                let v = take_value(&args, &mut i, inline, &key)?;
+                match Version::parse(&v) {
                     Some(ver) => opt.version = ver,
                     None => {
                         eprintln!("downloader: invalid value for {}: {}", key, v);
                         return Err(64);
                     }
-                },
-                Err(e) => return Err(e),
-            },
-            "--port" => match take_value(&args, &mut i, inline, &key) {
-                Ok(v) => match v.parse::<u16>() {
+                }
+            }
+            "--port" => {
+                let v = take_value(&args, &mut i, inline, &key)?;
+                match v.parse::<u16>() {
                     Ok(p) => opt.port = p,
                     Err(_) => {
                         eprintln!("downloader: invalid value for {}: {}", key, v);
                         return Err(64);
                     }
-                },
-                Err(e) => return Err(e),
-            },
-            "--timeout" => match take_value(&args, &mut i, inline, &key) {
-                Ok(v) => match v.parse::<f64>() {
+                }
+            }
+            "--timeout" => {
+                let v = take_value(&args, &mut i, inline, &key)?;
+                match v.parse::<f64>() {
                     Ok(x) => opt.timeout_sec = x,
                     Err(_) => {
                         eprintln!("downloader: invalid value for {}: {}", key, v);
                         return Err(64);
                     }
-                },
-                Err(e) => return Err(e),
-            },
-            "--duration" => match take_value(&args, &mut i, inline, &key) {
-                Ok(v) => match v.parse::<f64>() {
+                }
+            }
+            "--duration" => {
+                let v = take_value(&args, &mut i, inline, &key)?;
+                match v.parse::<f64>() {
                     Ok(x) => opt.duration_sec = x,
                     Err(_) => {
                         eprintln!("downloader: invalid value for {}: {}", key, v);
                         return Err(64);
                     }
-                },
-                Err(e) => return Err(e),
-            },
-            "--reconnect-delay" => match take_value(&args, &mut i, inline, &key) {
-                Ok(v) => match v.parse::<f64>() {
+                }
+            }
+            "--reconnect-delay" => {
+                let v = take_value(&args, &mut i, inline, &key)?;
+                match v.parse::<f64>() {
                     Ok(x) => opt.reconnect_delay = x,
                     Err(_) => {
                         eprintln!("downloader: invalid value for {}: {}", key, v);
                         return Err(64);
                     }
-                },
-                Err(e) => return Err(e),
-            },
-            "--max-hex" => match take_value(&args, &mut i, inline, &key) {
-                Ok(v) => match v.parse::<usize>() {
+                }
+            }
+            "--max-hex" => {
+                let v = take_value(&args, &mut i, inline, &key)?;
+                match v.parse::<usize>() {
                     Ok(x) => opt.max_hex = x,
                     Err(_) => {
                         eprintln!("downloader: invalid value for {}: {}", key, v);
                         return Err(64);
                     }
-                },
-                Err(e) => return Err(e),
-            },
-            "--progress-interval" => match take_value(&args, &mut i, inline, &key) {
-                Ok(v) => match v.parse::<f64>() {
+                }
+            }
+            "--progress-interval" => {
+                let v = take_value(&args, &mut i, inline, &key)?;
+                match v.parse::<f64>() {
                     Ok(x) => opt.progress_interval = x,
                     Err(_) => {
                         eprintln!("downloader: invalid value for {}: {}", key, v);
                         return Err(64);
                     }
-                },
-                Err(e) => return Err(e),
-            },
+                }
+            }
             "--force" => opt.force = true,
             "--progress" | "--progress-json" => opt.progress_json = true,
             "--list-files" => opt.list_files = true,
@@ -1587,11 +1602,7 @@ fn main() {
             }
         };
         rc = rc_session;
-        if opt.mode == "listen"
-            && opt.reconnect
-            && rc == 2
-            && !STOP.load(Ordering::SeqCst)
-        {
+        if opt.mode == "listen" && opt.reconnect && rc == 2 && !STOP.load(Ordering::SeqCst) {
             let line = format!("[reconnect] waiting {:.1}s", opt.reconnect_delay);
             out.line(&line);
             let started = Instant::now();

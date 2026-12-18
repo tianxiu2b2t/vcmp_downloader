@@ -2,14 +2,14 @@ use crate::stream::bitstream::{BitReader, BitWriter};
 use crate::stream::string_codec::encode_string;
 use std::io::Read;
 
-#[path = "0_4_7_1.rs"]
-pub mod v0471;
-#[path = "0_4_7_0.rs"]
-pub mod v0470;
 #[path = "04rel004.rs"]
 pub mod rel004;
 #[path = "04rel006.rs"]
 pub mod rel006;
+#[path = "0_4_7_0.rs"]
+pub mod v0470;
+#[path = "0_4_7_1.rs"]
+pub mod v0471;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Version {
@@ -162,9 +162,9 @@ pub fn build_join(version: Version, name: &[u8]) -> Result<Vec<u8>, String> {
         bs.write_aligned_bytes(name);
         bs.write_bit(false);
         let mut block = vec![0x94u8];
-        block.extend(std::iter::repeat(0x18).take(40));
+        block.extend(std::iter::repeat_n(0x18, 40));
         block.push(0xCA);
-        block.extend(std::iter::repeat(0x0C).take(40));
+        block.extend(std::iter::repeat_n(0x0C, 40));
         let block_len = if net > 0x10747 { 91 } else { 83 };
         block.resize(block_len, 0);
         bs.write_aligned_bytes(&block);
@@ -190,8 +190,12 @@ pub fn build_join(version: Version, name: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 fn read_name(reader: &mut BitReader) -> Result<Vec<u8>, String> {
-    let len = reader.read_aligned_bytes(1).ok_or("truncated name length")?[0] as usize;
-    reader.read_bytes(len).ok_or_else(|| "truncated name".to_string())
+    let len = reader
+        .read_aligned_bytes(1)
+        .ok_or("truncated name length")?[0] as usize;
+    reader
+        .read_bytes(len)
+        .ok_or_else(|| "truncated name".to_string())
 }
 
 pub fn parse_join(version: Version, data: &[u8]) -> Result<JoinInfo, String> {
@@ -219,7 +223,9 @@ pub fn parse_join(version: Version, data: &[u8]) -> Result<JoinInfo, String> {
     };
 
     if matches!(version, Version::Rel004 | Version::Rel006) {
-        let count = bs.read_aligned_bytes(1).ok_or("JOIN: unable to read file count")?[0] as usize;
+        let count = bs
+            .read_aligned_bytes(1)
+            .ok_or("JOIN: unable to read file count")?[0] as usize;
         out.files.reserve(count);
         for _ in 0..count {
             let sha1v = bs.read_bytes(20).ok_or("JOIN: truncated file hash")?;
@@ -229,7 +235,12 @@ pub fn parse_join(version: Version, data: &[u8]) -> Result<JoinInfo, String> {
                 .read_aligned_bytes(1)
                 .ok_or("JOIN: truncated file name length")?[0] as usize;
             let fname = bs.read_bytes(name_len).ok_or("JOIN: truncated file name")?;
-            out.files.push(StoreFile { name: fname, sha1, size: 0, has_size: false });
+            out.files.push(StoreFile {
+                name: fname,
+                sha1,
+                size: 0,
+                has_size: false,
+            });
         }
         return Ok(out);
     }
@@ -245,24 +256,39 @@ pub fn parse_join(version: Version, data: &[u8]) -> Result<JoinInfo, String> {
             let name_len = bs.read_u16().ok_or("JOIN: truncated file name length")? as usize;
             let fname = bs.read_bytes(name_len).ok_or("JOIN: truncated file name")?;
             let _ = bs.read_bit();
-            out.files.push(StoreFile { name: fname, sha1, size, has_size: true });
+            out.files.push(StoreFile {
+                name: fname,
+                sha1,
+                size,
+                has_size: true,
+            });
         }
         return Ok(out);
     }
 
     // 0.4.7.1 compressed store list.
-    if bs.read_bit().ok_or("JOIN: unable to read compressed-stream flag")? {
+    if bs
+        .read_bit()
+        .ok_or("JOIN: unable to read compressed-stream flag")?
+    {
         return Err("JOIN: unexpected compressed-stream flag".to_string());
     }
     let source_len = bs.read_u32().ok_or("JOIN: unable to read source length")?;
-    if bs.read_bit().ok_or("JOIN: unable to read compressed-stream flag (2)")? {
+    if bs
+        .read_bit()
+        .ok_or("JOIN: unable to read compressed-stream flag (2)")?
+    {
         return Err("JOIN: unexpected compressed-stream flag (2)".to_string());
     }
-    let comp_len = bs.read_u32().ok_or("JOIN: unable to read compressed length")?;
+    let comp_len = bs
+        .read_u32()
+        .ok_or("JOIN: unable to read compressed length")?;
     if source_len > 64 * 1024 * 1024 || comp_len > 64 * 1024 * 1024 {
         return Err("JOIN: store payload too large".to_string());
     }
-    let compressed = bs.read_bytes(comp_len as usize).ok_or("JOIN: truncated compressed payload")?;
+    let compressed = bs
+        .read_bytes(comp_len as usize)
+        .ok_or("JOIN: truncated compressed payload")?;
     let mut decoder = flate2::read::ZlibDecoder::new(&compressed[..]);
     let mut plain = Vec::with_capacity(source_len as usize);
     decoder
@@ -282,12 +308,19 @@ pub fn parse_join(version: Version, data: &[u8]) -> Result<JoinInfo, String> {
         let name_len = us.read_u16().ok_or("JOIN: truncated file name length")? as usize;
         let fname = us.read_bytes(name_len).ok_or("JOIN: truncated file name")?;
         let _ = us.read_bit();
-        out.files.push(StoreFile { name: fname, sha1, size, has_size: true });
+        out.files.push(StoreFile {
+            name: fname,
+            sha1,
+            size,
+            has_size: true,
+        });
     }
     let has_url = us.read_u8().ok_or("JOIN: unable to read store-url flag")?;
     out.has_store_url = has_url != 0;
     if out.has_store_url {
-        let url_len = us.read_u16().ok_or("JOIN: unable to read store-url length")? as usize;
+        let url_len = us
+            .read_u16()
+            .ok_or("JOIN: unable to read store-url length")? as usize;
         out.store_url = us.read_bytes(url_len).ok_or("JOIN: truncated store-url")?;
     }
     Ok(out)
@@ -328,7 +361,9 @@ pub fn parse_chat(data: &[u8]) -> Option<(u8, u8, u8, Vec<u8>)> {
 }
 
 pub fn calc_byte(h: u8, t: u8, r: u8) -> u8 {
-    (h.wrapping_mul(32)).wrapping_add(t.wrapping_mul(2)).wrapping_add(r >> 3)
+    (h.wrapping_mul(32))
+        .wrapping_add(t.wrapping_mul(2))
+        .wrapping_add(r >> 3)
 }
 
 // Parses server player-text packet into (player_id, raw text) using the VC bit packing.

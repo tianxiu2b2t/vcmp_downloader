@@ -9,8 +9,7 @@ use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::time::{Duration, Instant};
 
 const OFFLINE_MAGIC: [u8; 16] = [
-    0x00, 0xFF, 0xFF, 0x00, 0xFE, 0xFE, 0xFE, 0xFE,
-    0xFD, 0xFD, 0xFD, 0xFD, 0x12, 0x34, 0x56, 0x78,
+    0x00, 0xFF, 0xFF, 0x00, 0xFE, 0xFE, 0xFE, 0xFE, 0xFD, 0xFD, 0xFD, 0xFD, 0x12, 0x34, 0x56, 0x78,
 ];
 const UDP_HEADER_SIZE: u16 = 28;
 const MTU_SIZES: [u16; 3] = [1492, 1200, 576];
@@ -168,7 +167,9 @@ impl Transport {
             .find(|a| a.is_ipv4())
             .ok_or_else(|| format!("no IPv4 address for {}", host))?;
         let socket = UdpSocket::bind("0.0.0.0:0").map_err(|e| format!("bind failed: {}", e))?;
-        socket.set_nonblocking(true).map_err(|e| format!("nonblocking failed: {}", e))?;
+        socket
+            .set_nonblocking(true)
+            .map_err(|e| format!("nonblocking failed: {}", e))?;
         tune_socket(&socket);
         let now = Instant::now();
         let guid = make_guid();
@@ -272,7 +273,7 @@ impl Transport {
         if data.len() < 28 || data[0] != 0x06 {
             return;
         }
-        if &data[1..17] != &OFFLINE_MAGIC[..] {
+        if data[1..17] != OFFLINE_MAGIC[..] {
             return;
         }
         let has_security = data[25];
@@ -291,7 +292,7 @@ impl Transport {
         if data.len() < 35 || data[0] != 0x08 {
             return;
         }
-        if &data[1..17] != &OFFLINE_MAGIC[..] {
+        if data[1..17] != OFFLINE_MAGIC[..] {
             return;
         }
         if data[25] != 4 {
@@ -362,7 +363,9 @@ impl Transport {
             None => return,
         };
         self.resend.retain(|item| {
-            !ranges.iter().any(|&(min, max)| item.datagram >= min && item.datagram <= max)
+            !ranges
+                .iter()
+                .any(|&(min, max)| item.datagram >= min && item.datagram <= max)
         });
     }
 
@@ -403,7 +406,10 @@ impl Transport {
         };
         let now = Instant::now();
         for item in self.resend.iter_mut() {
-            if ranges.iter().any(|&(min, max)| item.datagram >= min && item.datagram <= max) {
+            if ranges
+                .iter()
+                .any(|&(min, max)| item.datagram >= min && item.datagram <= max)
+            {
                 item.next_resend = now;
             }
         }
@@ -455,7 +461,7 @@ impl Transport {
                     self.deliver(p.data);
                 }
             }
-            2 | 3 | 4 => {
+            2..=4 => {
                 if !self.mark_reliable(p.reliable_number) {
                     return;
                 }
@@ -522,10 +528,7 @@ impl Transport {
         if !complete {
             return None;
         }
-        let assembly = match self.splits.remove(&id) {
-            Some(a) => a,
-            None => return None,
-        };
+        let assembly = self.splits.remove(&id)?;
         let mut data = Vec::new();
         let mut bits = 0usize;
         let mut reliability = 0u8;
@@ -566,16 +569,12 @@ impl Transport {
             }
             let mut next = expected.wrapping_add(1) & 0xFFFFFF;
             self.ordered_read[ch] = next;
-            loop {
-                if let Some(data) = self.ordered_pending[ch].remove(&next) {
-                    if !data.is_empty() {
-                        self.deliver(data);
-                    }
-                    next = next.wrapping_add(1) & 0xFFFFFF;
-                    self.ordered_read[ch] = next;
-                } else {
-                    break;
+            while let Some(data) = self.ordered_pending[ch].remove(&next) {
+                if !data.is_empty() {
+                    self.deliver(data);
                 }
+                next = next.wrapping_add(1) & 0xFFFFFF;
+                self.ordered_read[ch] = next;
             }
         } else if (idx.wrapping_sub(expected) & 0xFFFFFF) < 0x800000 {
             self.ordered_pending[ch].entry(idx).or_insert(msg.data);
@@ -584,10 +583,10 @@ impl Transport {
 
     fn deliver(&mut self, data: Vec<u8>) {
         if !data.is_empty() && data[0] == self.version.ids().connection_accepted {
-            if !self.connected {
-                if let Some(payload) = self.build_new_incoming(&data) {
-                    self.send_message_internal(payload, Reliability::ReliableOrdered, 0);
-                }
+            if !self.connected
+                && let Some(payload) = self.build_new_incoming(&data)
+            {
+                self.send_message_internal(payload, Reliability::ReliableOrdered, 0);
             }
             self.connected = true;
             self.state = State::Connected;
@@ -654,7 +653,12 @@ impl Transport {
         payload.saturating_sub(13 + 23).max(64)
     }
 
-    pub fn send_message(&mut self, payload: Vec<u8>, reliability: Reliability, channel: u8) -> Result<(), String> {
+    pub fn send_message(
+        &mut self,
+        payload: Vec<u8>,
+        reliability: Reliability,
+        channel: u8,
+    ) -> Result<(), String> {
         self.send_message_internal(payload, reliability, channel);
         Ok(())
     }
@@ -677,7 +681,7 @@ impl Transport {
         let max_chunk = self.max_chunk_size();
         let split = payload.len() > max_chunk;
         let split_count = if split {
-            ((payload.len() + max_chunk - 1) / max_chunk) as u32
+            payload.len().div_ceil(max_chunk) as u32
         } else {
             0
         };
@@ -751,11 +755,11 @@ impl Transport {
         let numbers: Vec<u32> = self.ack_pending.iter().copied().collect();
         let mut ranges: Vec<(u32, u32)> = Vec::new();
         for n in numbers {
-            if let Some(last) = ranges.last_mut() {
-                if n == last.1.wrapping_add(1) {
-                    last.1 = n;
-                    continue;
-                }
+            if let Some(last) = ranges.last_mut()
+                && n == last.1.wrapping_add(1)
+            {
+                last.1 = n;
+                continue;
             }
             ranges.push((n, n));
         }
@@ -915,14 +919,16 @@ fn parse_internal_packet(data: &[u8], off: &mut usize) -> Option<InternalPacket>
         if *off + 10 > data.len() {
             return None;
         }
-        split_count = u32::from_be_bytes([data[*off], data[*off + 1], data[*off + 2], data[*off + 3]]);
+        split_count =
+            u32::from_be_bytes([data[*off], data[*off + 1], data[*off + 2], data[*off + 3]]);
         *off += 4;
         split_id = u16::from_be_bytes([data[*off], data[*off + 1]]);
         *off += 2;
-        split_index = u32::from_be_bytes([data[*off], data[*off + 1], data[*off + 2], data[*off + 3]]);
+        split_index =
+            u32::from_be_bytes([data[*off], data[*off + 1], data[*off + 2], data[*off + 3]]);
         *off += 4;
     }
-    let bytes = (bit_len + 7) / 8;
+    let bytes = bit_len.div_ceil(8);
     if *off + bytes > data.len() {
         return None;
     }
@@ -965,7 +971,7 @@ pub fn compress_0470(payload: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(8 + outlen + 1);
     out.extend_from_slice(&((len / 2) as u32).to_be_bytes());
     let mut w2 = (outlen / 4) as u32;
-    if (len % 2) != 0 {
+    if !len.is_multiple_of(2) {
         w2 |= 0x8000_0000;
     }
     out.extend_from_slice(&w2.to_be_bytes());
@@ -993,7 +999,11 @@ pub fn decompress_0470(raw: &[u8]) -> Option<Vec<u8>> {
     let mut comp = vec![0u8; comp_len];
     for i in 0..comp_len {
         let a = raw[8 + i] & 0x3F;
-        let b = if 9 + i < raw.len() { (raw[9 + i] & 0xC0) >> 6 } else { 0 };
+        let b = if 9 + i < raw.len() {
+            (raw[9 + i] & 0xC0) >> 6
+        } else {
+            0
+        };
         comp[i] = (a << 2) | b;
     }
     let mut decoder = flate2::read::ZlibDecoder::new(&comp[..]);
