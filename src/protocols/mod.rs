@@ -2,6 +2,15 @@ use crate::stream::bitstream::{BitReader, BitWriter};
 use crate::stream::string_codec::encode_string;
 use std::io::Read;
 
+#[path = "0_4_7_1.rs"]
+pub mod v0471;
+#[path = "0_4_7_0.rs"]
+pub mod v0470;
+#[path = "04rel004.rs"]
+pub mod rel004;
+#[path = "04rel006.rs"]
+pub mod rel006;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Version {
     V0471,
@@ -32,8 +41,10 @@ impl Version {
 
     pub fn protocol_version(&self) -> u8 {
         match self {
-            Version::V0471 | Version::V0470 => 47,
-            Version::Rel004 | Version::Rel006 => 6,
+            Version::V0471 => v0471::PROTOCOL_VERSION,
+            Version::V0470 => v0470::PROTOCOL_VERSION,
+            Version::Rel004 => rel004::PROTOCOL_VERSION,
+            Version::Rel006 => rel006::PROTOCOL_VERSION,
         }
     }
 
@@ -47,115 +58,28 @@ impl Version {
 
     pub fn join_net_version(&self) -> u32 {
         match self {
-            Version::V0471 => 67710,
-            Version::V0470 => 67700,
-            Version::Rel004 => 67000,
-            Version::Rel006 => 67400,
+            Version::V0471 => v0471::NET_VERSION,
+            Version::V0470 => v0470::NET_VERSION,
+            Version::Rel004 => rel004::NET_VERSION,
+            Version::Rel006 => rel006::NET_VERSION,
         }
     }
 
     pub fn join_build_version(&self) -> u32 {
         match self {
-            Version::V0471 => 0x66B660F1,
-            Version::V0470 => 0x66883FEA,
-            Version::Rel004 | Version::Rel006 => 0,
+            Version::V0471 => v0471::BUILD_VERSION,
+            Version::V0470 => v0470::BUILD_VERSION,
+            Version::Rel004 => rel004::BUILD_VERSION,
+            Version::Rel006 => rel006::BUILD_VERSION,
         }
     }
 
     pub fn ids(&self) -> MsgIds {
         match self {
-            Version::V0471 => MsgIds {
-                client_join: 0x35,
-                join: 0x4B,
-                special_signal: 0x4E,
-                spawn_granted: 0x52,
-                client_message: 0x6A,
-                player_text: 0x6C,
-                server_data: 0x6E,
-                request_class: 0x42,
-                request_spawn: 0x43,
-                spawn: 0x44,
-                storefiles_needed: 0x58,
-                connection_lost: 0x10,
-                connection_attempt_failed: 0x11,
-                no_free_incoming: 0x14,
-                disconnection_notification: 0x15,
-                connection_accepted: 0x16,
-                invalid_password: 0x18,
-                ip_recently_connected: 0x1A,
-                incompatible_protocol: 0x1B,
-                download_progress: 0x1E,
-                file_list_header: 0x1F,
-                file_list_file: 0x20,
-                file_list_reference_push_ack: 0x21,
-                file_list_reference_push: 0x22,
-                snd_receipt_acked: 0x0E,
-                snd_receipt_loss: 0x0F,
-            },
-            Version::V0470 => MsgIds {
-                client_join: 0x35,
-                join: 0x4C,
-                special_signal: 0x4F,
-                spawn_granted: 0x53,
-                client_message: 0x6B,
-                player_text: 0x6D,
-                server_data: 0x6F,
-                request_class: 0x45,
-                request_spawn: 0x46,
-                spawn: 0x47,
-                storefiles_needed: 0x5B,
-                connection_lost: 0x10,
-                connection_attempt_failed: 0x11,
-                no_free_incoming: 0x14,
-                disconnection_notification: 0x15,
-                connection_accepted: 0x16,
-                invalid_password: 0x18,
-                ip_recently_connected: 0x1A,
-                incompatible_protocol: 0x1B,
-                download_progress: 0x1E,
-                file_list_header: 0x1F,
-                file_list_file: 0x20,
-                file_list_reference_push_ack: 0x21,
-                file_list_reference_push: 0x22,
-                snd_receipt_acked: 0x0E,
-                snd_receipt_loss: 0x0F,
-            },
-            Version::Rel004 | Version::Rel006 => {
-                let (request_class, request_spawn, spawn, storefiles_needed) =
-                    if matches!(self, Version::Rel006) {
-                        (0xA5, 0xA6, 0xA7, 0xB9)
-                    } else {
-                        (0xA4, 0xA5, 0xA6, 0xB8)
-                    };
-                MsgIds {
-                    client_join: 0x98,
-                    join: 0xAF,
-                    special_signal: 0xB2,
-                    spawn_granted: 0xB6,
-                    client_message: 0xCB,
-                    player_text: 0xCD,
-                    server_data: 0xCF,
-                    request_class,
-                    request_spawn,
-                    spawn,
-                    storefiles_needed,
-                    connection_lost: 0x16,
-                    connection_attempt_failed: 0x11,
-                    no_free_incoming: 0x14,
-                    disconnection_notification: 0x15,
-                    connection_accepted: 0x10,
-                    invalid_password: 0x18,
-                    ip_recently_connected: 0x1A,
-                    incompatible_protocol: 0x19,
-                    download_progress: 0x1E,
-                    file_list_header: 0x22,
-                    file_list_file: 0x23,
-                    file_list_reference_push_ack: 0x24,
-                    file_list_reference_push: 0x4B,
-                    snd_receipt_acked: 0x0E,
-                    snd_receipt_loss: 0x0F,
-                }
-            }
+            Version::V0471 => v0471::ids(),
+            Version::V0470 => v0470::ids(),
+            Version::Rel004 => rel004::ids(),
+            Version::Rel006 => rel006::ids(),
         }
     }
 }

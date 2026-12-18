@@ -89,13 +89,18 @@
 ```
 src/
 ├── main.rs              CLI、Session 主循环、事件输出
-├── stream/              协议/线格式相关代码统一放这里，不平铺在 src 根目录
+├── protocols/           下载协议按版本拆分（协议 = 版本对应的消息 ID / join / 请求格式）
+│   ├── mod.rs           公共类型与通用编解码，Version 分发
+│   ├── 0_4_7_1.rs       VC:MP 0.4.7.1
+│   ├── 0_4_7_0.rs       VC:MP 0.4.7.0（含 0470 开关）
+│   ├── 04rel004.rs      VC:MP 04rel004
+│   └── 04rel006.rs      VC:MP 04rel006
+├── stream/              具体的传输/位流实现（不是版本协议定义）
 │   ├── mod.rs           导出
-│   ├── protocol.rs      版本参数（消息 ID、join 版本、压缩开关）与 join/请求/事件解析
 │   ├── bitstream.rs     RakNet BitStream 读写、压缩整数
-│   └── string_codec.rs  固定频率表 Huffman / StringCompressor
-├── transport.rs         SLikeNet 兼容 UDP 传输层（握手、可靠性、分片、ACK、0470 压缩）
-├── filelist.rs          FileListTransfer 接收与回调
+│   ├── string_codec.rs  固定频率表 Huffman / StringCompressor
+│   ├── transport.rs     SLikeNet 兼容 UDP 传输层（握手、可靠性、分片、ACK、0470 压缩）
+│   └── filelist.rs      FileListTransfer 接收与回调
 ├── store.rs             落盘校验、路径安全、glob、SHA1
 └── text.rs              UTF-8/GBK 解码与转义
 ```
