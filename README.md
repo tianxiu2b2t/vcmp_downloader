@@ -1,8 +1,10 @@
 # vcmp_downloader
 
-纯 Rust 实现的 VC:MP（GTA Vice City Multiplayer）服务器 store 资源下载器与无界面假客户端。
+[![CI](https://github.com/tianxiu2b2t/vcmp_downloader/actions/workflows/ci.yml/badge.svg)](https://github.com/tianxiu2b2t/vcmp_downloader/actions/workflows/ci.yml)
 
-它重写了原 C++ 版本 `download_prepare/vcmpbot`，不依赖 C/C++ 构建，也不嵌入/链接 SLikeNet，目标是单二进制部署。
+纯 Rust 实现的 VC:MP（GTA Vice City Multiplayer）服务器 store 资源下载器。
+
+它重写了原 C++ 版本 `download_prepare/vcmpbot` 中的下载功能，不依赖 C/C++ 构建，也不嵌入/链接 SLikeNet，目标是单二进制部署。**本项目只做资源下载，不提供 listen/聊天监听/假客户端功能。**
 
 - 仓库：<https://github.com/tianxiu2b2t/vcmp_downloader>
 - 版本：v0.1.0
@@ -25,10 +27,6 @@
   - 服务器按 SHA1 去重时，用本地同 SHA1 文件补齐其它文件名
   - 拒绝绝对路径、盘符和 `..` 路径穿越
   - `--only` glob、`--force`、重复运行跳过
-- 假客户端监听：
-  - 聊天、玩家文本、服务端脚本数据 stream
-  - `--save-streams` 保存原始 stream，`--spawn` 尽力选 class/出生
-  - `--reconnect` 断线重连
 - 输出：
   - 人类可读终端日志、`--log` 文件
   - JSON Lines 事件（`--jsonl`）
@@ -38,7 +36,7 @@
 
 ## 构建
 
-要求 Rust 1.85+（edition 2024；当前环境为 nightly 1.101）。依赖：
+要求 Rust 1.85+（edition 2024）。依赖：
 
 - `flate2 = "=1.1.10"`（rust_backend，纯 Rust zlib）
 - `sha1`
@@ -54,28 +52,27 @@ cargo build --release --offline
 ./target/release/downloader
 ```
 
+CI 使用 stable Rust 运行 `cargo fmt --check`、`cargo clippy`、`cargo test` 和 release 构建。
+
 ## 快速开始
 
 ### 下载 store
 
 ```bash
-# VC:MP 0.4.7.1
-./target/release/downloader download \
-  --target 0471 \
-  --host 183.234.156.54 --port 8189 \
-  --name dl471_$RANDOM \
-  --out ./store_471 \
-  --manifest ./manifest_471.json \
-  --timeout 1800
+# 支持直接粘贴 "IP:端口"
+./target/release/downloader download 144.217.243.82:2021 --out ./store
 
-# 04rel004
-./target/release/downloader download \
-  --target rel004 \
-  --host 114.66.10.206 --port 8100 \
-  --name dl004_$RANDOM \
-  --out ./store_004 \
-  --manifest ./manifest_004.json \
-  --timeout 1800
+# 04rel004 服务器示例
+./target/release/downloader download 114.66.10.206:8100 --target rel004 --out ./store_004
+
+# 0.4.7.1 服务器示例（可以省略 download 子命令）
+./target/release/downloader 183.234.156.54:8189 --target 0471 --out ./store_471
+
+# 也可以继续使用 --host / --port
+./target/release/downloader download --host 183.234.156.54 --port 8189 --out ./store_471
+
+# --host 本身也支持 IP:端口
+./target/release/downloader --host 183.234.156.54:8189 --out ./store_471
 ```
 
 不同版本必须用对应的 `--target`，默认是 `0471`。每次建议使用不同的 `--name`；服务端可能保留同名 ghost 会话。
@@ -83,9 +80,7 @@ cargo build --release --offline
 ### 进度 JSON
 
 ```bash
-./target/release/downloader download \
-  --target 0471 \
-  --host 183.234.156.54 --port 8189 \
+./target/release/downloader 183.234.156.54:8189 \
   --name dlbot \
   --out ./store \
   --progress-json \
@@ -116,47 +111,27 @@ cargo build --release --offline
 - 大文件在分片接收过程中持续上报，不需要等完整文件到达。
 - 小文件（未分片）在完成时直接上报 `100.00`。
 
-### 监听聊天 / stream
-
-```bash
-./target/release/downloader listen \
-  --target 0471 \
-  --host 183.234.156.54 --port 8189 \
-  --name listenbot \
-  --duration 60 \
-  --save-streams ./streams \
-  --jsonl ./events.jsonl \
-  --log ./bot.log
-```
-
-`--spawn` 会尝试选 class 0 并请求出生；`--reconnect` 会在断线后重连。
-
 ## 命令行参数
 
 | 参数 | 说明 |
 |---|---|
-| `listen` / `download` | 子命令 |
+| `SERVER[:PORT]` | 位置参数形式的服务器地址，如 `144.217.243.82:2021`；不写端口默认 8192 |
+| `download` | 可选子命令，等价于直接运行 |
+| `--host H[:PORT]` | 服务器 IPv4/主机名/域名，端口可直接写在地址里；别名 `--server`、`--address` |
+| `--port P` | 服务器 UDP 端口，默认 `8192`；显式指定时覆盖地址内端口 |
 | `--target VER` | `0471`（默认）/`0470`/`rel004`/`rel006` |
-| `--host H` | 服务器 IPv4/主机名，默认 `127.0.0.1` |
-| `--port P` | 服务器 UDP 端口，默认 `8192` |
 | `--name NAME` | 假客户端昵称，默认 `vcmpbot` |
 | `--password PW` | 服务器密码 |
-| `--out DIR` | 下载目录（download 模式，`--list-files` 时可省） |
+| `--out DIR` | 下载目录（`--list-files` 时可省） |
 | `--only PATTERN` | 只下载匹配的 store 路径（glob，可重复；支持 `*`/`?`） |
 | `--force` | 即使本地 SHA1 一致也重新下载 |
 | `--list-files` | 只打印 JOIN 文件清单，不下载 |
 | `--manifest FILE` | 写出 JSON 文件清单 |
-| `--timeout SEC` | download 总超时，默认 300，0 表示不限制 |
+| `--timeout SEC` | 总超时，默认 300，0 表示不限制 |
 | `--progress-json` | 将进度 JSON Lines 输出到 stdout |
 | `--progress-interval SEC` | 进度刷新间隔，默认 0.5 |
-| `--save-streams DIR` | 保存服务端 script-data 流为 `<时间>_<序号>.bin` |
 | `--jsonl FILE` | 追加事件 JSON Lines |
 | `--log FILE` | 追加人类可读日志 |
-| `--duration SEC` | listen 运行秒数，0 表示一直运行 |
-| `--reconnect` | listen 断线重连 |
-| `--reconnect-delay SEC` | 重连等待时间，默认 5 |
-| `--spawn` | 尽力选 class 并出生（非完整登录流程） |
-| `--max-hex N` | stream 输出/JSONL 中 hex 最大字节数，默认 128 |
 | `--verbose` | 输出所有收到包 ID 与附加调试信息 |
 | `-h`, `--help` | 帮助 |
 | `--version` | 版本信息 |
@@ -182,7 +157,7 @@ cargo build --release --offline
 
 ### JSONL 事件
 
-常见 `type`：`join`、`chat`、`stream`、`player_text`、`skip`、`file`、`file_error`、`dup`、`download_done`、`spawn`，以及进度事件 `progress`。
+常见 `type`：`join`、`skip`、`file`、`file_error`、`dup`、`download_done`，以及进度事件 `progress`。
 
 ## 校验
 
@@ -213,7 +188,7 @@ python3 download_prepare/references/scripts/verify_manifest.py --gbk \
 
 ```text
 src/
-├── main.rs              CLI、Session、下载/监听/进度主逻辑
+├── main.rs              CLI、Session、下载/进度主逻辑
 ├── progress.rs          进度接口 IProgress（Session 已实现）
 ├── protocols/           按版本拆分的下载协议定义
 │   ├── mod.rs           公共类型与通用编解码，Version 分发
@@ -244,10 +219,9 @@ src/
 ## 已知限制
 
 - 不支持 0.4.8、0.3.x 及更早版本。
-- `--spawn` 是尽力而为，有登录/选人脚本的服务器不保证响应。
+- 只支持下载，不提供 listen/聊天监听/假客户端功能；`listen` 子命令会被拒绝。
 - 服务端 storeurl 仅展示，文件仍通过 store 请求 + FileListTransfer 下发，不实现 HTTP 下载。
 - 0.4.7.0 原版 SLikeNet fork 的高丢包可靠性尚未像 SLikeNet master 那样验证。
-- 不回放移动/载具同步，也不做通用 VC:MP 客户端的所有插件/消息。
 - 本地四测试服（0470 / rel006 等）的完整回归仍待补充。
 
 ## 参考与许可

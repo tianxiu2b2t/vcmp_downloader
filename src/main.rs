@@ -1,7 +1,5 @@
 use downloader::progress::IProgress;
-use downloader::protocols::{
-    JoinInfo, StoreFile, Version, parse_chat, parse_player_text, parse_stream,
-};
+use downloader::protocols::{JoinInfo, StoreFile, Version};
 use downloader::store::{
     equal_sha1, glob_match, local_matches, normalize_rel, rel_to_path, sha1_of_bytes, sha1_of_file,
 };
@@ -10,7 +8,7 @@ use downloader::stream::filelist::{
     FileHeaderInfo, FileListReceiver, ReceivedFile, peek_file_header,
 };
 use downloader::stream::transport::{MessageProgress, Reliability, Transport};
-use downloader::text::{escape_for_log, json_escape, json_string, to_utf8_lossy};
+use downloader::text::{escape_for_log, json_string, to_utf8_lossy};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -38,26 +36,19 @@ fn install_signals() {}
 
 #[derive(Clone)]
 struct Options {
-    mode: String,
     host: String,
     port: u16,
     name: String,
     password: String,
     out_dir: String,
-    stream_dir: String,
     manifest: String,
     jsonl: String,
     log_file: String,
     only: Vec<String>,
     timeout_sec: f64,
-    duration_sec: f64,
-    reconnect_delay: f64,
-    max_hex: usize,
     force: bool,
     list_files: bool,
-    spawn: bool,
     verbose: bool,
-    reconnect: bool,
     progress_json: bool,
     progress_interval: f64,
     version: Version,
@@ -66,26 +57,19 @@ struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            mode: String::new(),
             host: "127.0.0.1".to_string(),
             port: 8192,
             name: "vcmpbot".to_string(),
             password: String::new(),
             out_dir: String::new(),
-            stream_dir: String::new(),
             manifest: String::new(),
             jsonl: String::new(),
             log_file: String::new(),
             only: Vec::new(),
             timeout_sec: 300.0,
-            duration_sec: 0.0,
-            reconnect_delay: 5.0,
-            max_hex: 128,
             force: false,
             list_files: false,
-            spawn: false,
             verbose: false,
-            reconnect: false,
             progress_json: false,
             progress_interval: 0.5,
             version: Version::V0471,
@@ -161,36 +145,6 @@ fn epoch_ms() -> u64 {
         .unwrap_or(0)
 }
 
-fn format_timestamp() -> String {
-    #[cfg(unix)]
-    {
-        unsafe {
-            let t = libc::time(std::ptr::null_mut());
-            let mut tm: libc::tm = std::mem::zeroed();
-            if libc::localtime_r(&t, &mut tm).is_null() {
-                return format!("{}", t);
-            }
-            format!(
-                "{:04}{:02}{:02}-{:02}{:02}{:02}",
-                tm.tm_year + 1900,
-                tm.tm_mon + 1,
-                tm.tm_mday,
-                tm.tm_hour,
-                tm.tm_min,
-                tm.tm_sec
-            )
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let secs = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        format!("{}", secs)
-    }
-}
-
 fn append_part(path: &std::path::Path) -> PathBuf {
     let mut os = path.to_path_buf().into_os_string();
     os.push(".part");
@@ -229,15 +183,8 @@ struct Session<'a> {
     files_failed: usize,
     connected: bool,
     joined: bool,
-    store_request_sent: bool,
     join_retries: u32,
     last_join_send: Instant,
-    spawn_class_sent: bool,
-    spawn_requested: bool,
-    spawned: bool,
-    spawn_retries: u32,
-    spawn_last_send: Instant,
-    stream_seq: usize,
     finished: bool,
     finish_at: Instant,
     result: i32,
@@ -275,15 +222,8 @@ impl<'a> Session<'a> {
             files_failed: 0,
             connected: false,
             joined: false,
-            store_request_sent: false,
             join_retries: 0,
             last_join_send: now,
-            spawn_class_sent: false,
-            spawn_requested: false,
-            spawned: false,
-            spawn_retries: 0,
-            spawn_last_send: now,
-            stream_seq: 0,
             finished: false,
             finish_at: now,
             result: 0,
@@ -328,7 +268,6 @@ impl<'a> Session<'a> {
             let line = format!("[error] store request: {}", e);
             self.out.line(&line);
         }
-        self.store_request_sent = true;
     }
 
     fn send_batch(&mut self) {
@@ -357,9 +296,7 @@ impl<'a> Session<'a> {
     fn maybe_batch_done(&mut self) {
         if self.receiver.done {
             self.receiver.done = false;
-            if self.opt.mode == "download" && !self.opt.list_files {
-                self.after_batch_done();
-            }
+            self.after_batch_done();
         }
     }
 
@@ -462,7 +399,7 @@ impl<'a> Session<'a> {
     }
 
     fn emit_overall_progress(&mut self, force: bool) {
-        if self.opt.mode != "download" || self.opt.list_files || self.files_total == 0 {
+        if self.opt.list_files || self.files_total == 0 {
             return;
         }
         let now = Instant::now();
@@ -528,7 +465,7 @@ impl<'a> Session<'a> {
     }
 
     fn handle_file_progress(&mut self, mp: MessageProgress) {
-        if self.opt.mode != "download" || self.opt.list_files {
+        if self.opt.list_files {
             return;
         }
         let key = if mp.reliability == 3 {
@@ -920,19 +857,13 @@ impl<'a> Session<'a> {
         }
         self.join = info;
         self.joined = true;
-        self.store_request_sent = false;
-        if self.opt.mode == "download" && !self.opt.list_files {
+        if !self.opt.list_files {
             self.prepare_download();
             if self.pending.is_empty() {
                 self.send_store_request(&[]);
                 self.finalize_download();
             } else {
                 self.send_batch();
-            }
-        } else if self.opt.mode == "listen" {
-            self.send_store_request(&[]);
-            if self.opt.spawn {
-                self.send_class_request();
             }
         } else {
             self.send_store_request(&[]);
@@ -987,156 +918,6 @@ impl<'a> Session<'a> {
         }
     }
 
-    fn handle_chat(&mut self, msg: &[u8]) {
-        let parsed = parse_chat(msg);
-        if let Some((r, g, b, raw)) = parsed {
-            let text = to_utf8_lossy(&raw);
-            let line = format!(
-                "[chat] rgb=#{:02X}{:02X}{:02X} text=\"{}\"",
-                r,
-                g,
-                b,
-                escape_for_log(&text)
-            );
-            self.out.line(&line);
-            let json = format!(
-                "{{\"ts\":{},\"type\":\"chat\",\"r\":{},\"g\":{},\"b\":{},\"text\":\"{}\",\"hex\":\"{}\"}}",
-                epoch_ms(),
-                r,
-                g,
-                b,
-                json_escape(&text),
-                hex_encode(&raw)
-            );
-            self.out.json(&json);
-        }
-    }
-
-    fn handle_player_text(&mut self, msg: &[u8]) {
-        if let Some((pid, raw)) = parse_player_text(msg) {
-            let text = to_utf8_lossy(&raw);
-            let line = format!(
-                "[player_text] pid={} text=\"{}\"",
-                pid,
-                escape_for_log(&text)
-            );
-            self.out.line(&line);
-            let json = format!(
-                "{{\"ts\":{},\"type\":\"player_text\",\"pid\":{},\"text\":{}}}",
-                epoch_ms(),
-                pid,
-                json_string(&raw)
-            );
-            self.out.json(&json);
-        }
-    }
-
-    fn handle_stream(&mut self, msg: &[u8]) {
-        let data = match parse_stream(msg) {
-            Some(d) => d,
-            None => return,
-        };
-        let len = data.len();
-        let shown = std::cmp::min(len, self.opt.max_hex);
-        let hex = hex_encode(&data[..shown]);
-        let text = escape_for_log(&to_utf8_lossy(&data));
-        let mut saved: Option<String> = None;
-        if !self.opt.stream_dir.is_empty() {
-            let _ = fs::create_dir_all(&self.opt.stream_dir);
-            let ts = format_timestamp();
-            let fname = format!("{}_{:04}.bin", ts, self.stream_seq);
-            self.stream_seq += 1;
-            let path = PathBuf::from(&self.opt.stream_dir).join(fname);
-            match File::create(&path) {
-                Ok(mut f) => {
-                    if f.write_all(&data).is_ok() {
-                        saved = Some(path.to_string_lossy().into_owned());
-                    } else {
-                        let line = format!("[warn] could not write {}", path.to_string_lossy());
-                        self.out.line(&line);
-                    }
-                }
-                Err(_) => {
-                    let line = format!("[warn] could not write {}", path.to_string_lossy());
-                    self.out.line(&line);
-                }
-            }
-        }
-        let mut line = format!("[stream] len={}", len);
-        if let Some(s) = &saved {
-            line.push_str(&format!(" saved={}", s));
-        }
-        line.push_str(&format!(" text=\"{}\" hex={}", text, hex));
-        if len > shown {
-            line.push_str("...");
-        }
-        self.out.line(&line);
-        let mut json = format!(
-            "{{\"ts\":{},\"type\":\"stream\",\"len\":{},\"text\":\"{}\",\"hex\":\"{}\"",
-            epoch_ms(),
-            len,
-            json_escape(&text),
-            hex
-        );
-        if len > shown {
-            json.push_str(",\"hex_truncated\":true");
-        }
-        if let Some(s) = &saved {
-            json.push_str(&format!(",\"saved\":{}", json_string(s.as_bytes())));
-        }
-        json.push('}');
-        self.out.json(&json);
-    }
-
-    fn send_class_request(&mut self) {
-        let ids = self.opt.version.ids();
-        let payload = vec![ids.request_class, 0];
-        if let Err(e) = self
-            .transport
-            .send_message(payload, Reliability::ReliableOrdered, 5)
-        {
-            let line = format!("[error] spawn class request: {}", e);
-            self.out.line(&line);
-        }
-        self.spawn_class_sent = true;
-        self.spawn_last_send = Instant::now();
-    }
-
-    fn handle_special_signal(&mut self) {
-        if !self.opt.spawn || !self.joined || self.spawned || self.spawn_requested {
-            return;
-        }
-        let ids = self.opt.version.ids();
-        let payload = vec![ids.request_spawn];
-        if self
-            .transport
-            .send_message(payload, Reliability::ReliableOrdered, 5)
-            .is_ok()
-        {
-            self.spawn_requested = true;
-            self.out
-                .line("[spawn] class offer received, requesting spawn");
-        }
-    }
-
-    fn handle_spawn_granted(&mut self) {
-        if !self.opt.spawn || self.spawned {
-            return;
-        }
-        let ids = self.opt.version.ids();
-        let payload = vec![ids.spawn];
-        if self
-            .transport
-            .send_message(payload, Reliability::Reliable, 0)
-            .is_ok()
-        {
-            self.spawned = true;
-            self.out.line("[spawn] spawn granted");
-            let json = format!("{{\"ts\":{},\"type\":\"spawn\"}}", epoch_ms());
-            self.out.json(&json);
-        }
-    }
-
     fn handle_message(&mut self, msg: Vec<u8>) {
         if msg.is_empty() {
             return;
@@ -1181,11 +962,7 @@ impl<'a> Session<'a> {
             };
             let line = format!("[disconnect] {}", reason);
             self.out.line(&line);
-            self.result = if self.opt.mode == "listen" && self.opt.reconnect {
-                2
-            } else {
-                1
-            };
+            self.result = 1;
             self.finished = true;
             self.finish_at = Instant::now();
         } else if id == ids.ip_recently_connected {
@@ -1193,16 +970,6 @@ impl<'a> Session<'a> {
                 .line("[warn] server says this IP connected recently, retrying...");
         } else if id == ids.join {
             self.handle_join(&msg);
-        } else if id == ids.client_message {
-            self.handle_chat(&msg);
-        } else if id == ids.player_text {
-            self.handle_player_text(&msg);
-        } else if id == ids.server_data {
-            self.handle_stream(&msg);
-        } else if id == ids.special_signal {
-            self.handle_special_signal();
-        } else if id == ids.spawn_granted {
-            self.handle_spawn_granted();
         } else if id == ids.file_list_header {
             let _ = self.receiver.handle_header(&msg);
             self.maybe_batch_done();
@@ -1256,7 +1023,7 @@ impl<'a> Session<'a> {
                 self.handle_message(msg);
             }
             self.maybe_batch_done();
-            if self.opt.mode == "download" && !self.opt.list_files && !self.finished {
+            if !self.opt.list_files && !self.finished {
                 self.emit_overall_progress(false);
             }
             let now = Instant::now();
@@ -1278,25 +1045,7 @@ impl<'a> Session<'a> {
                 self.out.line(&line);
                 self.send_join_packet();
             }
-            if self.opt.spawn && self.joined && !self.spawned {
-                if !self.spawn_class_sent {
-                    self.send_class_request();
-                } else if !self.spawn_requested
-                    && self.spawn_last_send.elapsed() >= Duration::from_secs(3)
-                    && self.spawn_retries < 3
-                {
-                    self.spawn_retries += 1;
-                    let line = format!(
-                        "[warn] no class offer, resending class request ({}/3)",
-                        self.spawn_retries
-                    );
-                    self.out.line(&line);
-                    self.spawn_last_send = now;
-                    self.send_class_request();
-                }
-            }
-            if self.opt.mode == "download"
-                && self.opt.timeout_sec > 0.0
+            if self.opt.timeout_sec > 0.0
                 && !self.finished
                 && self.start.elapsed().as_secs_f64() > self.opt.timeout_sec
             {
@@ -1306,14 +1055,6 @@ impl<'a> Session<'a> {
                 );
                 self.out.line(&line);
                 result = 2;
-                break;
-            }
-            if self.opt.mode == "listen"
-                && self.opt.duration_sec > 0.0
-                && self.start.elapsed().as_secs_f64() > self.opt.duration_sec
-            {
-                self.out.line("[exit] duration reached");
-                result = 0;
                 break;
             }
             if self.finished && now >= self.finish_at {
@@ -1367,34 +1108,34 @@ impl<'a> IProgress for Session<'a> {
 
 fn usage_text(version: Version) -> String {
     format!(
-        "downloader - headless VC:MP client (listen to chat/streams, download server store)\n\
+        "downloader - VC:MP store resource downloader\n\
 \n\
 Usage:\n\
-  downloader listen   --host H --port P [options]\n\
-  downloader download --host H --port P --out DIR [options]\n\
+  downloader [download] SERVER[:PORT] --out DIR [options]\n\
+  downloader [download] --host HOST[:PORT] --out DIR [options]\n\
+\n\
+Examples:\n\
+  downloader download 144.217.243.82:2021 --out ./store\n\
+  downloader download 144.217.243.82:2021 --target rel004 --out ./store\n\
+  downloader --host 144.217.243.82 --port 2021 --out ./store\n\
 \n\
 Options:\n\
-  --host H            server IPv4/hostname (default 127.0.0.1)\n\
-  --port P            server UDP port (default 8192)\n\
+  SERVER[:PORT]       positional server address (port defaults to 8192)\n\
+  --host H[:PORT]     server IPv4/hostname, port may be embedded (alias: --server, --address)\n\
+  --port P            server UDP port (default 8192; overrides an embedded port)\n\
   --name NAME         player name used for the fake client (default vcmpbot)\n\
   --password PW       server password (if any)\n\
   --target VER        0471|0470|rel004|rel006 (default 0471)\n\
-  --out DIR           download directory (download mode)\n\
+  --out DIR           download directory (required unless --list-files)\n\
   --only PATTERN      only download matching store paths (glob, repeatable)\n\
   --force             re-download files even if local SHA1 matches\n\
   --list-files        print the store file list received in JOIN\n\
   --manifest FILE     write the store file list as JSON\n\
-  --save-streams DIR  save every server script-data packet as DIR/<time>_<n>.bin\n\
   --jsonl FILE        append machine-readable events as JSON Lines\n\
   --log FILE          append human-readable output to FILE\n\
-  --duration SEC      listen mode: exit after SEC seconds (0 = forever)\n\
-  --timeout SEC       download mode: overall timeout (default 300, 0 = off)\n\
+  --timeout SEC       overall download timeout (default 300, 0 = off)\n\
   --progress-json     print download progress as JSON Lines to stdout\n\
   --progress-interval SEC  seconds between progress updates (default 0.5)\n\
-  --reconnect         listen mode: reconnect when disconnected\n\
-  --reconnect-delay S seconds between reconnects (default 5)\n\
-  --spawn             try to select a class and spawn (best effort)\n\
-  --max-hex N         bytes of stream hex shown on stdout and in JSONL (default 128)\n\
   --verbose           log every received packet id and file progress\n\
   -h, --help          show this help\n\
 \n\
@@ -1420,10 +1161,65 @@ fn take_value(
     Err(64)
 }
 
+fn parse_host_port(value: &str) -> Result<(String, Option<u16>), String> {
+    let v = value.trim();
+    if v.is_empty() {
+        return Err("empty server address".to_string());
+    }
+    if let Some(rest) = v.strip_prefix('[')
+        && let Some(end) = rest.find(']')
+    {
+        let host = rest[..end].to_string();
+        let tail = &rest[end + 1..];
+        if tail.is_empty() {
+            return Ok((format!("[{}]", host), None));
+        }
+        if let Some(port_str) = tail.strip_prefix(':') {
+            let port = port_str
+                .parse::<u16>()
+                .map_err(|_| format!("invalid port in address '{}'", value))?;
+            return Ok((host, Some(port)));
+        }
+        return Err(format!("invalid address '{}'", value));
+    }
+    if v.matches(':').count() == 1 {
+        let (host, port_str) = v.rsplit_once(':').unwrap();
+        if host.is_empty() {
+            return Err(format!("invalid address '{}'", value));
+        }
+        let port = port_str
+            .parse::<u16>()
+            .map_err(|_| format!("invalid port in address '{}'", value))?;
+        return Ok((host.to_string(), Some(port)));
+    }
+    if v.contains(':') {
+        return Ok((v.to_string(), None));
+    }
+    Ok((v.to_string(), None))
+}
+
+fn apply_host_arg(opt: &mut Options, value: &str, port_explicit: bool) -> Result<(), i32> {
+    match parse_host_port(value) {
+        Ok((host, port)) => {
+            opt.host = host;
+            if !port_explicit && let Some(p) = port {
+                opt.port = p;
+            }
+            Ok(())
+        }
+        Err(e) => {
+            eprintln!("downloader: {}", e);
+            Err(64)
+        }
+    }
+}
+
 fn parse_args() -> Result<Options, i32> {
     let args: Vec<String> = std::env::args().collect();
     let mut opt = Options::default();
     let mut i = 1usize;
+    let mut port_explicit = false;
+    let mut positional_addr: Option<String> = None;
     while i < args.len() {
         let arg = args[i].clone();
         if arg == "-h" || arg == "--help" {
@@ -1434,58 +1230,41 @@ fn parse_args() -> Result<Options, i32> {
             println!("downloader ({})", opt.version.display_name());
             return Err(0);
         }
-        if arg == "listen" || arg == "download" {
-            if opt.mode.is_empty() {
-                opt.mode = arg;
-            }
+        if arg == "download" {
             i += 1;
             continue;
         }
-        let (key, inline) = if arg.starts_with("--") {
-            match arg.find('=') {
-                Some(eq) => (arg[..eq].to_string(), Some(arg[eq + 1..].to_string())),
-                None => (arg.clone(), None),
+        if arg == "listen" {
+            eprintln!(
+                "downloader: listen mode is not supported; this tool only downloads store resources"
+            );
+            return Err(64);
+        }
+        if !arg.starts_with('-') {
+            if positional_addr.is_none() {
+                positional_addr = Some(arg);
+                i += 1;
+                continue;
             }
-        } else {
-            (arg.clone(), None)
+            eprintln!("downloader: unexpected argument {}", arg);
+            return Err(64);
+        }
+        let (key, inline) = match arg.find('=') {
+            Some(eq) => (arg[..eq].to_string(), Some(arg[eq + 1..].to_string())),
+            None => (arg.clone(), None),
         };
         match key.as_str() {
-            "--host" => {
+            "--host" | "--server" | "--address" => {
                 let v = take_value(&args, &mut i, inline, &key)?;
-                opt.host = v
+                apply_host_arg(&mut opt, &v, port_explicit)?;
             }
-            "--name" => {
-                let v = take_value(&args, &mut i, inline, &key)?;
-                opt.name = v
-            }
-            "--password" => {
-                let v = take_value(&args, &mut i, inline, &key)?;
-                opt.password = v
-            }
-            "--out" => {
-                let v = take_value(&args, &mut i, inline, &key)?;
-                opt.out_dir = v
-            }
-            "--save-streams" => {
-                let v = take_value(&args, &mut i, inline, &key)?;
-                opt.stream_dir = v
-            }
-            "--manifest" => {
-                let v = take_value(&args, &mut i, inline, &key)?;
-                opt.manifest = v
-            }
-            "--jsonl" => {
-                let v = take_value(&args, &mut i, inline, &key)?;
-                opt.jsonl = v
-            }
-            "--log" => {
-                let v = take_value(&args, &mut i, inline, &key)?;
-                opt.log_file = v
-            }
-            "--only" => {
-                let v = take_value(&args, &mut i, inline, &key)?;
-                opt.only.push(v)
-            }
+            "--name" => opt.name = take_value(&args, &mut i, inline, &key)?,
+            "--password" => opt.password = take_value(&args, &mut i, inline, &key)?,
+            "--out" => opt.out_dir = take_value(&args, &mut i, inline, &key)?,
+            "--manifest" => opt.manifest = take_value(&args, &mut i, inline, &key)?,
+            "--jsonl" => opt.jsonl = take_value(&args, &mut i, inline, &key)?,
+            "--log" => opt.log_file = take_value(&args, &mut i, inline, &key)?,
+            "--only" => opt.only.push(take_value(&args, &mut i, inline, &key)?),
             "--target" | "--protocol" => {
                 let v = take_value(&args, &mut i, inline, &key)?;
                 match Version::parse(&v) {
@@ -1499,7 +1278,10 @@ fn parse_args() -> Result<Options, i32> {
             "--port" => {
                 let v = take_value(&args, &mut i, inline, &key)?;
                 match v.parse::<u16>() {
-                    Ok(p) => opt.port = p,
+                    Ok(p) => {
+                        opt.port = p;
+                        port_explicit = true;
+                    }
                     Err(_) => {
                         eprintln!("downloader: invalid value for {}: {}", key, v);
                         return Err(64);
@@ -1510,36 +1292,6 @@ fn parse_args() -> Result<Options, i32> {
                 let v = take_value(&args, &mut i, inline, &key)?;
                 match v.parse::<f64>() {
                     Ok(x) => opt.timeout_sec = x,
-                    Err(_) => {
-                        eprintln!("downloader: invalid value for {}: {}", key, v);
-                        return Err(64);
-                    }
-                }
-            }
-            "--duration" => {
-                let v = take_value(&args, &mut i, inline, &key)?;
-                match v.parse::<f64>() {
-                    Ok(x) => opt.duration_sec = x,
-                    Err(_) => {
-                        eprintln!("downloader: invalid value for {}: {}", key, v);
-                        return Err(64);
-                    }
-                }
-            }
-            "--reconnect-delay" => {
-                let v = take_value(&args, &mut i, inline, &key)?;
-                match v.parse::<f64>() {
-                    Ok(x) => opt.reconnect_delay = x,
-                    Err(_) => {
-                        eprintln!("downloader: invalid value for {}: {}", key, v);
-                        return Err(64);
-                    }
-                }
-            }
-            "--max-hex" => {
-                let v = take_value(&args, &mut i, inline, &key)?;
-                match v.parse::<usize>() {
-                    Ok(x) => opt.max_hex = x,
                     Err(_) => {
                         eprintln!("downloader: invalid value for {}: {}", key, v);
                         return Err(64);
@@ -1559,9 +1311,7 @@ fn parse_args() -> Result<Options, i32> {
             "--force" => opt.force = true,
             "--progress" | "--progress-json" => opt.progress_json = true,
             "--list-files" => opt.list_files = true,
-            "--spawn" => opt.spawn = true,
             "--verbose" => opt.verbose = true,
-            "--reconnect" => opt.reconnect = true,
             _ => {
                 eprintln!("downloader: unknown option {}", arg);
                 eprint!("{}", usage_text(opt.version));
@@ -1570,16 +1320,12 @@ fn parse_args() -> Result<Options, i32> {
         }
         i += 1;
     }
-    if opt.mode.is_empty() {
-        eprint!("{}", usage_text(opt.version));
-        return Err(64);
+    if let Some(addr) = positional_addr {
+        apply_host_arg(&mut opt, &addr, port_explicit)?;
     }
-    if opt.mode == "download" && opt.out_dir.is_empty() && !opt.list_files {
-        eprintln!("downloader: download mode requires --out DIR");
+    if opt.out_dir.is_empty() && !opt.list_files {
+        eprintln!("downloader: --out DIR is required (unless --list-files)");
         return Err(64);
-    }
-    if opt.mode != "download" {
-        opt.timeout_sec = 0.0;
     }
     Ok(opt)
 }
@@ -1591,36 +1337,17 @@ fn main() {
         Err(code) => std::process::exit(code),
     };
     let mut out = Output::new(&opt);
-    let mut rc;
-    loop {
-        let rc_session = match Session::new(&opt, &mut out) {
-            Ok(mut session) => session.run(),
-            Err(e) => {
-                let line = format!("[error] {}", e);
-                out.line(&line);
-                1
-            }
-        };
-        rc = rc_session;
-        if opt.mode == "listen" && opt.reconnect && rc == 2 && !STOP.load(Ordering::SeqCst) {
-            let line = format!("[reconnect] waiting {:.1}s", opt.reconnect_delay);
+    let rc = match Session::new(&opt, &mut out) {
+        Ok(mut session) => session.run(),
+        Err(e) => {
+            let line = format!("[error] {}", e);
             out.line(&line);
-            let started = Instant::now();
-            while !STOP.load(Ordering::SeqCst)
-                && started.elapsed().as_secs_f64() < opt.reconnect_delay
-            {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            if STOP.load(Ordering::SeqCst) {
-                break;
-            }
-            continue;
+            1
         }
-        break;
-    }
+    };
     if STOP.load(Ordering::SeqCst) {
         out.line("[exit] interrupted");
-        rc = 0;
+        std::process::exit(0);
     }
     std::process::exit(rc);
 }

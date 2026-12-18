@@ -1,15 +1,15 @@
 # 项目介绍
 
-此项目用于下载 `Grand Theft Auto Vice City Multi Player`（VC:MP）服务器上的 store 资源到本地，
-并可作为无界面假客户端监听聊天与脚本数据流（listen）。
+此项目用于下载 `Grand Theft Auto Vice City Multi Player`（VC:MP）服务器上的 store 资源到本地。
+**本项目只做资源下载，不提供 listen/聊天监听/假客户端功能。**
 
 当前旧的 C++ 实现位于 `download_prepare/vcmpbot/`（C++17 + 内嵌 SLikeNet），作为协议参考与行为对照保留。
-**重写目标：整个下载器/假客户端用纯 Rust 重写，方便部署（单二进制、无 C/C++ 构建依赖、可跨平台）。**
+**重写目标：整个下载器用纯 Rust 重写，方便部署（单二进制、无 C/C++ 构建依赖、可跨平台）。**
 
 ## 决策（2026-12-18）
 
 - 传输层也必须是 Rust 实现，不通过 FFI 包装 C++ SLikeNet。
-- 先实现完整功能（四个版本、listen/download、下载校验、JSONL/manifest、0.4.7.0 压缩层），
+- 先实现完整功能（四个版本、download 下载校验、JSONL/manifest、0.4.7.0 压缩层），
   完成一轮后再集中做测试与 bug 修复。
 - 代码改动使用 git 提交分阶段记录，便于回滚；每个可编译节点都提交一次。
 
@@ -43,7 +43,7 @@
 3. **应用层协议**
    - 三套 join 包（0.4.7.1 位打包；0.4.7.0/rel004/rel006 老式头 + 83/91 字节固定块）
    - JOIN 解析（0.4.7.1 zlib 压缩位流清单；0.4.7.0 未压缩 u16 清单；rel004/6 无 size）
-   - store 请求（各版本 ID 不同；空请求写法不同）、聊天、玩家文本、stream、spawn
+   - store 请求（各版本 ID 不同；空请求写法不同）
    - 协议常量见 `download_prepare/vcmpbot/src/protocol.h`
 4. **FileListTransfer 接收**
    - HEADER / FILE 解析；setID、文件名、索引、长度、数据
@@ -55,8 +55,9 @@
    - 拒绝绝对路径、盘符、`..`，防止目录穿越
    - 最终全量校验，输出 verified/skipped/filled/failed 统计
 6. **CLI 与输出兼容**
-   - 子命令 `listen` / `download`
-   - 参数：`--host --port --name --password --out --only --force --list-files --manifest --save-streams --jsonl --log --duration --timeout --reconnect --reconnect-delay --spawn --max-hex --verbose`，另加 `--target`、`--progress-json`（别名 `--progress`）、`--progress-interval`
+   - 只支持下载；`download` 子命令可省略，`listen` 会以退出码 64 拒绝
+   - 地址：位置参数 `SERVER[:PORT]`、`--host HOST[:PORT]`（别名 `--server`/`--address`）、`--port`（显式指定时覆盖地址内端口）
+   - 参数：`--host --port --name --password --out --only --force --list-files --manifest --jsonl --log --timeout --verbose`，另加 `--target`、`--progress-json`（别名 `--progress`）、`--progress-interval`
    - 退出码：0 成功、1 连接/协议错、2 下载超时、64 参数错；Ctrl+C 视为正常退出
    - 终端日志格式与 JSONL 类型/字段兼容旧版；`manifest.json` 字段兼容
    - 进度输出：`--progress-json` 将进度以 JSON Lines 输出到 stdout（同时写入 `--jsonl`）；`--progress-interval SEC` 控制刷新间隔（默认 0.5 秒）
@@ -82,7 +83,6 @@
   大文件由传输层分片重组后一次性交给 FileListTransfer 逻辑。
 - 04rel004/rel006 的 JOIN 没有文件大小，manifest 中 `size` 为 `null`，只校验 SHA1。
 - 服务器可能按 SHA1 去重；store 清单里同 SHA1 不同文件名需要本地补齐。
-- `--spawn` 是尽力而为，有登录/选人脚本的服务器不保证响应。
 - 服务端 storeurl 仅展示，文件内容仍通过 store 请求 + FileListTransfer 下发，不走 HTTP。
 - 文本与文件名是原始字节（可能是 GBK），Rust 侧用 `Vec<u8>/OsString` 处理，不要先转 `String`。
 - 根目录旧 ENTRY.md 曾只有 `项目用 C 实现` 两句话；历史参考文档大部分属于“中文输入支持”项目，
@@ -116,7 +116,7 @@ src/
 - 四个本地测试服（`download_prepare/test_servers/`，端口 10112–10115）各 7 文件下载，
   `verify_manifest.py` 全部通过（size+SHA1 或仅 SHA1）
 - JOIN/list-files/manifest/jsonl 输出与旧版一致
-- listen 收 chat/stream、`--save-streams`、`--jsonl` 可解析
+- 地址输入 `IP:端口`（位置参数和 `--host`）、`--port` 覆盖、`listen` 被拒绝、`--jsonl` 可解析
 - `--only`/`--force`/重复运行跳过、退出码
 - 1% 丢包代理下大文件 SHA1 通过
 - 0.4.7.0 压缩层用抓包/本地服验证
@@ -133,5 +133,7 @@ src/
   - 实测中发现并修复：数据报头是无时间戳的 sliding-window 格式；收到 accepted 后必须回 ID_NEW_INCOMING_CONNECTION；ReadCompressed/WriteCompressed 整数实际按网络序处理
 - [ ] 本地四测试服（0.4.7.0 / 04rel006 等）联调
 - [x] 进度输出：传输层分片进度事件、单文件/总进度节流、`--progress-json` stdout JSON Lines（2026-12-18 实测 183 与 114 单文件下载）
+- [x] 下载专用 CLI 整理：移除 listen/spawn/stream 功能，支持 `IP:端口` 输入
+- [x] GitHub CI：`.github/workflows/ci.yml` 运行 fmt/clippy/test/release build
 - [ ] 丢包/边界 bug 修复
 - 提交记录：baseline 90667d6 → ENTRY 425ee8a → 初始协议 adf41f9 → 目录重构 b80a326 → 初版实现 dabf4b4 / 6d5cf30 → 传输修复 4df10e8
